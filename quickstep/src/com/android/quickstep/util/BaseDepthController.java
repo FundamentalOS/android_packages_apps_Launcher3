@@ -75,6 +75,8 @@ public class BaseDepthController {
 
     // b/291401432
     private static final String TAG = "BaseDepthController";
+    // Blur bookkeeping is chatty (every animation frame); keep it off unless debugging.
+    private static final boolean DEBUG = false;
 
     protected final QuickstepLauncher mLauncher;
     /** Property to set the depth for state transition. */
@@ -210,11 +212,11 @@ public class BaseDepthController {
             return;
         }
         if (mBaseSurface == null) {
-            Log.d(TAG, "mSurface is null and mCurrentBlur is: " + mCurrentBlur);
+            if (DEBUG) Log.d(TAG, "mSurface is null and mCurrentBlur is: " + mCurrentBlur);
             return;
         }
         if (!mBaseSurface.isValid()) {
-            Log.d(TAG, "mSurface is not valid");
+            if (DEBUG) Log.d(TAG, "mSurface is not valid");
             mWaitingOnSurfaceValidity = true;
             onInvalidSurface();
             return;
@@ -234,12 +236,12 @@ public class BaseDepthController {
         int delta = Math.abs(newBlur - previousBlur);
         if (skipSimilarBlur && delta < Utilities.dpToPx(1) && newBlur != 0 && previousBlur != 0
                 && blurAmount != 1f) {
-            Log.d(TAG, "Skipping small blur delta. newBlur: " + newBlur + " previousBlur: "
+            if (DEBUG) Log.d(TAG, "Skipping small blur delta. newBlur: " + newBlur + " previousBlur: "
                     + previousBlur + " delta: " + delta + " surface: " + blurSurface);
             return;
         }
         mCurrentBlur = newBlur;
-        Log.v(TAG, "Applying blur: " + mCurrentBlur + " to " + blurSurface + " applyImmediately: "
+        if (DEBUG) Log.v(TAG, "Applying blur: " + mCurrentBlur + " to " + blurSurface + " applyImmediately: "
                 + applyImmediately);
 
         if (surfaceTransaction == null) {
@@ -259,7 +261,7 @@ public class BaseDepthController {
         }
 
         if (applyImmediately || mSurfaceTransactionApplier == null) {
-            Log.d(TAG, "Applying blur immediately, mSurfaceTransactionApplier is null? "
+            if (DEBUG) Log.d(TAG, "Applying blur immediately, mSurfaceTransactionApplier is null? "
                     + (mSurfaceTransactionApplier == null));
             surfaceTransaction.getTransaction().apply();
         } else {
@@ -294,7 +296,7 @@ public class BaseDepthController {
         if (mInEarlyWakeUp == start) {
             return;
         }
-        Log.d(TAG, "setEarlyWakeup: " + start);
+        if (DEBUG) Log.d(TAG, "setEarlyWakeup: " + start);
         if (start) {
             Trace.instantForTrack(TRACE_TAG_APP, TAG, "notifyRendererForGpuLoadUp");
             mLauncher.getRootView().getViewRootImpl().notifyRendererForGpuLoadUp("applyBlur");
@@ -322,7 +324,7 @@ public class BaseDepthController {
                 ? RenderEffect.createBlurEffect(mCurrentBlur, mCurrentBlur, Shader.TileMode.DECAL)
                 // If blur is not desired, clear the blur effect from the depth targets.
                 : null;
-        Log.d(TAG, "shouldBlurWorkspace: " + shouldBlurWorkspace
+        if (DEBUG) Log.d(TAG, "shouldBlurWorkspace: " + shouldBlurWorkspace
                 + " targetState: " + targetState
                 + " currentStableState: " + stateManager.getCurrentStableState()
                 + " mCurrentBlur: " + mCurrentBlur
