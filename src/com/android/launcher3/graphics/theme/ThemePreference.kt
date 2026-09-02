@@ -99,7 +99,11 @@ private constructor(
         @JvmField val MONO_THEME_VALUE = ThemeValue(MONO_FACTORY_ID, MONO_THEME_CONTROLLER.themeID)
 
         private const val KEY_ICON_THEME = "icon_theme_id"
-        private val THEME_ID = backedUpItem(KEY_ICON_THEME, "")
+        // FundamentalOS: default app icons to the themed (monochrome) style. An unset
+        // preference now resolves to MONO_THEME_VALUE; turning themed icons off still
+        // persists an explicit empty value (a present, non-default entry), so an
+        // explicit user choice is preserved and only the never-configured case flips on.
+        private val THEME_ID = backedUpItem(KEY_ICON_THEME, MONO_THEME_VALUE.toString())
 
         @VisibleForTesting val LEGACY_MONO_THEME_ICON = backedUpItem("themed_icons", false)
 
