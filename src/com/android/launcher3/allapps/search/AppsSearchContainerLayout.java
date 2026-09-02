@@ -113,7 +113,10 @@ public class AppsSearchContainerLayout extends ExtendedEditText
                 Math.round(ICON_VISIBLE_AREA_FACTOR * dp.getWorkspaceProfile().getIconSizePx());
         int iconPadding = cellWidth - iconVisibleSize;
 
-        int myWidth = rowWidth - iconPadding + getPaddingLeft() + getPaddingRight();
+        int sideMargin = getResources().getDimensionPixelSize(
+                R.dimen.all_apps_search_bar_left_right_margin);
+        int myWidth = rowWidth - iconPadding + getPaddingLeft() + getPaddingRight()
+                - 2 * sideMargin;
         super.onMeasure(makeMeasureSpec(myWidth, EXACTLY), heightMeasureSpec);
     }
 
