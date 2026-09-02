@@ -342,6 +342,15 @@ public class InvariantDeviceProfile {
 
     private void initGrid(String gridName) {
         Info displayInfo = mDisplayController.getInfo();
+        if (TextUtils.isEmpty(gridName)) {
+            // Fall back to the ROM's configured default grid (overridable per
+            // device via RRO) before AOSP size-matching. Empty keeps AOSP behaviour.
+            String configGridName =
+                    displayInfo.context.getString(R.string.config_default_grid_name);
+            if (!TextUtils.isEmpty(configGridName)) {
+                gridName = configGridName;
+            }
+        }
         List<DisplayOption> allOptions = getPredefinedDeviceProfiles(
                 displayInfo,
                 gridName,

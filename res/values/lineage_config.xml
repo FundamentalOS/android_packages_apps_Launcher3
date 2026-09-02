@@ -22,4 +22,10 @@
 
     <!-- Allow rotation by default -->
     <bool name="config_allowRotation">false</bool>
+
+    <!-- Grid to select on first boot, before the user picks one in launcher
+         settings. Empty keeps AOSP's screen-size grid matching; set to a
+         grid-option name (see device_profiles.xml) to force it. Overridable
+         per device via RRO. -->
+    <string name="config_default_grid_name" translatable="false">4_by_5</string>
 </resources>
