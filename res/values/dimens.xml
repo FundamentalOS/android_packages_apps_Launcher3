@@ -118,7 +118,7 @@
     <dimen name="all_apps_search_bar_bottom_padding">42dp</dimen>
     <!-- margin adjustment for layout relative to bottom of search container -->
     <!-- if the search container is obscuring things, try adjusting this -->
-    <dimen name="all_apps_search_bar_bottom_adjustment">-6dp</dimen>
+    <dimen name="all_apps_search_bar_bottom_adjustment">6dp</dimen>
     <dimen name="all_apps_empty_search_message_top_offset">40dp</dimen>
     <dimen name="all_apps_search_top_row_extra_height">4dp</dimen>
     <dimen name="all_apps_header_pill_height">48dp</dimen>
@@ -602,4 +602,7 @@
     <!-- App Title Pill -->
     <dimen name="app_title_pill_horizontal_padding">4dp</dimen>
     <dimen name="app_title_pill_round_rect_padding">2dp</dimen>
+    <!-- FundamentalOS all-apps drawer tweaks -->
+    <dimen name="all_apps_search_bar_left_right_margin">6dp</dimen>
+    <dimen name="all_apps_bottom_sheet_corner_radius">48dp</dimen>
 </resources>
