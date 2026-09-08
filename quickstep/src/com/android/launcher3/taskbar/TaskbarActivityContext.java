@@ -211,8 +211,6 @@ import com.android.wm.shell.shared.desktopmode.DesktopModeTransitionSource;
 import com.android.wm.shell.shared.desktopmode.DesktopState;
 import com.android.wm.shell.shared.desktopmode.DesktopTaskToFrontReason;
 
-import lineageos.providers.LineageSettings;
-
 import java.io.PrintWriter;
 import java.util.Collections;
 import java.util.List;
@@ -235,10 +233,13 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
 
     private static final Uri URI_USER_SETUP_COMPLETE = Secure.getUriFor(Secure.USER_SETUP_COMPLETE);
     private static final Uri URI_NAV_BAR_KIDS_MODE = Secure.getUriFor(Secure.NAV_BAR_KIDS_MODE);
-    private static final Uri URI_ENABLE_TASKBAR = LineageSettings.System.getUriFor(
-            LineageSettings.System.ENABLE_TASKBAR);
-    private static final Uri URI_NAVIGATION_BAR_HINT = LineageSettings.System.getUriFor(
-            LineageSettings.System.NAVIGATION_BAR_HINT);
+    // Taskbar / gesture-hint toggles (formerly LineageSettings.System keys), stored in
+    // Settings.System now that FundamentalOS carries no Lineage SDK.
+    public static final String ENABLE_TASKBAR = "enable_taskbar";
+    public static final String NAVIGATION_BAR_HINT = "navigation_bar_hint";
+
+    private static final Uri URI_ENABLE_TASKBAR = Settings.System.getUriFor(ENABLE_TASKBAR);
+    private static final Uri URI_NAVIGATION_BAR_HINT = Settings.System.getUriFor(NAVIGATION_BAR_HINT);
 
     private static final String TAG = "TaskbarActivityContext";
 
