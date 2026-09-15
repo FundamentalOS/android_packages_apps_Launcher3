@@ -19,8 +19,11 @@ package com.android.launcher3;
 import static android.view.View.MeasureSpec.makeMeasureSpec;
 
 import static com.android.launcher3.LauncherAnimUtils.VIEW_TRANSLATE_X;
+import static com.android.launcher3.LauncherState.ALL_APPS;
 import static com.android.launcher3.util.MultiTranslateDelegate.INDEX_BUBBLE_ADJUSTMENT_ANIM;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
@@ -84,6 +87,12 @@ public class Hotseat extends CellLayout implements Insettable {
 
     // Ratio of empty space, qsb should take up to appear visually centered.
     public static final float QSB_CENTER_FACTOR = .325f;
+    // Native home QSB pill geometry (dp). Left/right edges align to the visible
+    // circle edges of the first/last dock icons; the dock icon row is shifted up by a
+    // computed amount so the taller pill clears the icons and the screen bottom.
+    private static final float HOTSEAT_QSB_HEIGHT_DP = 60f;
+    private static final float HOTSEAT_QSB_GAP_DP = 20f;
+    private static final float HOTSEAT_QSB_BOTTOM_MARGIN_DP = 48f;
     private static final int BUBBLE_BAR_ADJUSTMENT_ANIMATION_DURATION_MS = 250;
 
     @ViewDebug.ExportedProperty(category = "launcher")
@@ -112,6 +121,21 @@ public class Hotseat extends CellLayout implements Insettable {
         mQsb = LauncherComponentProvider.get(context).getQsbWidgetFactory().createView(this);
 
         addView(mQsb);
+        mQsb.setOnClickListener(v -> {
+            Launcher launcher = Launcher.getLauncher(getContext());
+            DeviceProfile dp = launcher.getDeviceProfile();
+            if (dp.isVerticalBarLayout() || dp.getHotseatProfile().isQsbInline()) {
+                return;
+            }
+            launcher.getStateManager().goToState(ALL_APPS, true /* animated */,
+                    new AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(Animator animation) {
+                            launcher.getAppsView().getSearchUiManager()
+                                    .focusSearchField();
+                        }
+                    });
+        });
         mIconsAlphaChannels = new MultiValueAlpha(getShortcutsAndWidgets(),
                 ALPHA_CHANNEL_CHANNELS_COUNT);
         mIconsAlphaChannels.setUpdateVisibility(true);
@@ -338,9 +362,17 @@ public class Hotseat extends CellLayout implements Insettable {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
 
         DeviceProfile dp = mActivity.getDeviceProfile();
+        int qsbWidth = dp.getHotseatProfile().getQsbWidth();
+        if (qsbWidth <= 0) {
+            qsbWidth = getMeasuredWidth() - getPaddingLeft() - getPaddingRight();
+        }
+        int qsbHeight = dp.getHotseatProfile().isQsbInline()
+                ? dp.getHotseatProfile().getQsbHeight()
+                : Math.round(HOTSEAT_QSB_HEIGHT_DP
+                        * getResources().getDisplayMetrics().density);
         mQsb.measure(
-                makeMeasureSpec(dp.getHotseatProfile().getQsbWidth(), MeasureSpec.EXACTLY),
-                makeMeasureSpec(dp.getHotseatProfile().getQsbHeight(), MeasureSpec.EXACTLY)
+                makeMeasureSpec(qsbWidth, MeasureSpec.EXACTLY),
+                makeMeasureSpec(qsbHeight, MeasureSpec.EXACTLY)
         );
     }
 
@@ -348,20 +380,76 @@ public class Hotseat extends CellLayout implements Insettable {
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         super.onLayout(changed, l, t, r, b);
 
-        int qsbMeasuredWidth = mQsb.getMeasuredWidth();
-        int left;
         DeviceProfile dp = mActivity.getDeviceProfile();
         if (dp.getHotseatProfile().isQsbInline()) {
+            int qsbMeasuredWidth = mQsb.getMeasuredWidth();
             int qsbSpace = dp.getHotseatProfile().getBorderSpace();
-            left = Utilities.isRtl(getResources()) ? r - getPaddingRight() + qsbSpace
+            int inlineLeft = Utilities.isRtl(getResources())
+                    ? r - getPaddingRight() + qsbSpace
                     : l + getPaddingLeft() - qsbMeasuredWidth - qsbSpace;
-        } else {
-            left = (r - l - qsbMeasuredWidth) / 2;
+            int inlineRight = inlineLeft + qsbMeasuredWidth;
+            int inlineBottom = b - t - dp.getQsbOffsetY();
+            int inlineTop = inlineBottom - dp.getHotseatProfile().getQsbHeight();
+            mQsb.layout(inlineLeft, inlineTop, inlineRight, inlineBottom);
+            return;
         }
-        int right = left + qsbMeasuredWidth;
 
-        int bottom = b - t - dp.getQsbOffsetY();
-        int top = bottom - dp.getHotseatProfile().getQsbHeight();
+        // Native home QSB pill: a taller search bar anchored above the hotseat bottom,
+        // with its left/right edges aligned to the visible circle edges of the first and
+        // last dock icons. The dock icon row stays at its natural (metrics-driven) layout
+        // position; the extra vertical room comes from an enlarged qsb_widget_height that
+        // grows the hotseat bar, so nothing is translated out of bounds and the ThemePicker
+        // / wallpaper LauncherPreviewRenderer (which clips children) no longer truncates it.
+        final float density = getResources().getDisplayMetrics().density;
+        int pillHeight = Math.round(HOTSEAT_QSB_HEIGHT_DP * density);
+        int gap = Math.round(HOTSEAT_QSB_GAP_DP * density);
+        int bottomMargin = Math.round(HOTSEAT_QSB_BOTTOM_MARGIN_DP * density);
+        int iconSize = dp.getWorkspaceProfile().getIconSizePx();
+        ShortcutAndWidgetContainer icons = getShortcutsAndWidgets();
+        int containerLeft = icons.getLeft();
+        int containerTop = icons.getTop();
+        int minCenterX = Integer.MAX_VALUE;
+        int maxCenterX = Integer.MIN_VALUE;
+        int maxBottom = Integer.MIN_VALUE;
+        int visibleCount = 0;
+        for (int i = 0; i < icons.getChildCount(); i++) {
+            View child = icons.getChildAt(i);
+            if (child.getVisibility() == View.GONE) {
+                continue;
+            }
+            int centerX = containerLeft + child.getLeft() + child.getWidth() / 2;
+            minCenterX = Math.min(minCenterX, centerX);
+            maxCenterX = Math.max(maxCenterX, centerX);
+            maxBottom = Math.max(maxBottom, containerTop + child.getBottom());
+            visibleCount++;
+        }
+        int left;
+        int right;
+        int top;
+        int hotseatHeight = b - t;
+        if (visibleCount > 0) {
+            // Horizontal: align to the first/last icon's visible circle edges.
+            left = minCenterX - iconSize / 2;
+            right = maxCenterX + iconSize / 2;
+            // Vertical: anchor the pill above the hotseat bottom by bottomMargin. The
+            // enlarged qsb_widget_height makes the bar tall enough that this already
+            // clears the natural icon row by at least gap, so the icons are NOT moved
+            // (a draw-time translation would be clipped in the preview renderer).
+            top = hotseatHeight - bottomMargin - pillHeight;
+            int minTop = maxBottom + gap;
+            if (top < minTop) {
+                top = minTop;
+            }
+        } else {
+            int w = mQsb.getMeasuredWidth();
+            left = (r - l - w) / 2;
+            right = left + w;
+            top = hotseatHeight - dp.getQsbOffsetY() - pillHeight;
+        }
+        int bottom = top + pillHeight;
+        mQsb.measure(
+                makeMeasureSpec(right - left, MeasureSpec.EXACTLY),
+                makeMeasureSpec(pillHeight, MeasureSpec.EXACTLY));
         mQsb.layout(left, top, right, bottom);
     }
 
