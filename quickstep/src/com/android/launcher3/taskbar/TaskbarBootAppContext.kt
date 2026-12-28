@@ -32,7 +32,6 @@ import com.android.launcher3.dagger.NoOpLoggerModule
 import com.android.launcher3.dagger.PerDisplayRepositoriesModule
 import com.android.launcher3.organizer.NoOpGeneratorModule
 import com.android.launcher3.organizer.NoOpOrganizerModule
-import com.android.launcher3.qsb.OseWidgetView
 import com.android.launcher3.qsb.QsbWidgetFactory
 import com.android.launcher3.taskbar.customization.TaskbarFeatureEvaluator
 import com.android.launcher3.util.PluginManagerWrapper
@@ -80,8 +79,7 @@ class TaskbarBootAppContext(base: Context) : SandboxContext(base) {
     }
 }
 
-class NoOpQsbFactory @Inject constructor(widgetViewFactory: OseWidgetView.Factory) :
-    QsbWidgetFactory(widgetViewFactory) {
+class NoOpQsbFactory @Inject constructor() : QsbWidgetFactory() {
 
     override fun createView(container: ViewGroup): View =
         View(container.context).apply { layoutParams = ViewGroup.LayoutParams(0, 0) }

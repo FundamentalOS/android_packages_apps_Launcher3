@@ -19,6 +19,7 @@
 
     <grid-option
         launcher:name="2_by_2"
+        launcher:workspaceCellSpecsId="@xml/spec_workspace_cell_2_by_2"
         launcher:numRows="2"
         launcher:numColumns="2"
         launcher:numAllAppsColumns="4"
@@ -34,11 +35,6 @@
             launcher:minWidthDps="200"
             launcher:minHeightDps="200"
             launcher:iconImageSize="120"
-            launcher:iconTextSize="17.0"
-            launcher:allAppsIconSize="60.0"
-            launcher:allAppsIconTextSize="14.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
             launcher:canBeDefault="true" />
 
         <display-option
@@ -46,17 +42,13 @@
             launcher:minWidthDps="200"
             launcher:minHeightDps="300"
             launcher:iconImageSize="120"
-            launcher:iconTextSize="17.0"
-            launcher:allAppsIconSize="60"
-            launcher:allAppsIconTextSize="14.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
             launcher:canBeDefault="true" />
 
     </grid-option>
 
     <grid-option
         launcher:name="3_by_3"
+        launcher:workspaceCellSpecsId="@xml/spec_workspace_cell_3_by_3"
         launcher:numRows="3"
         launcher:numColumns="3"
         launcher:numAllAppsColumns="4"
@@ -73,11 +65,6 @@
             launcher:minWidthDps="255"
             launcher:minHeightDps="300"
             launcher:iconImageSize="85"
-            launcher:iconTextSize="15.0"
-            launcher:allAppsIconSize="60"
-            launcher:allAppsIconTextSize="14.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
             launcher:canBeDefault="true" />
 
         <display-option
@@ -85,17 +72,15 @@
             launcher:minWidthDps="255"
             launcher:minHeightDps="400"
             launcher:iconImageSize="85"
-            launcher:iconTextSize="15.0"
-            launcher:allAppsIconSize="60"
-            launcher:allAppsIconTextSize="14.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
             launcher:canBeDefault="true" />
 
     </grid-option>
 
     <grid-option
         launcher:name="4_by_5"
+        launcher:startAlignTaskbar="true"
+        launcher:startAlignTaskbarLandscape="true"
+        launcher:workspaceCellSpecsId="@xml/spec_workspace_cell_4_by_5"
         launcher:numRows="5"
         launcher:numColumns="4"
         launcher:numFolderRows="3"
@@ -113,11 +98,6 @@
             launcher:minWidthDps="275"
             launcher:minHeightDps="420"
             launcher:iconImageSize="68.25"
-            launcher:iconTextSize="13.65"
-            launcher:allAppsBorderSpace="16.8"
-            launcher:allAppsCellHeight="109.2"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
         <display-option
@@ -125,11 +105,6 @@
             launcher:minWidthDps="255"
             launcher:minHeightDps="450"
             launcher:iconImageSize="68.25"
-            launcher:iconTextSize="13.65"
-            launcher:allAppsBorderSpace="16.8"
-            launcher:allAppsCellHeight="109.2"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
         <display-option
@@ -137,11 +112,6 @@
             launcher:minWidthDps="296"
             launcher:minHeightDps="491.33"
             launcher:iconImageSize="68.25"
-            launcher:iconTextSize="13.65"
-            launcher:allAppsBorderSpace="16.8"
-            launcher:allAppsCellHeight="109.2"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
         <display-option
@@ -149,11 +119,6 @@
             launcher:minWidthDps="359"
             launcher:minHeightDps="567"
             launcher:iconImageSize="68.25"
-            launcher:iconTextSize="13.65"
-            launcher:allAppsBorderSpace="16.8"
-            launcher:allAppsCellHeight="109.2"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
         <display-option
@@ -161,17 +126,14 @@
             launcher:minWidthDps="335"
             launcher:minHeightDps="567"
             launcher:iconImageSize="68.25"
-            launcher:iconTextSize="13.65"
-            launcher:allAppsBorderSpace="16.8"
-            launcher:allAppsCellHeight="109.2"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
     </grid-option>
 
     <grid-option
         launcher:name="5_by_5"
+        launcher:startAlignTaskbar="true"
+        launcher:startAlignTaskbarLandscape="true"
         launcher:numRows="5"
         launcher:numColumns="5"
         launcher:numFolderRows="4"
@@ -190,11 +152,6 @@
             launcher:minWidthDps="406"
             launcher:minHeightDps="694"
             launcher:iconImageSize="56"
-            launcher:iconTextSize="12.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
         <display-option
@@ -202,11 +159,6 @@
             launcher:minWidthDps="406"
             launcher:minHeightDps="694"
             launcher:iconImageSize="56"
-            launcher:iconTextSize="12.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
         <display-option
@@ -214,17 +166,14 @@
             launcher:minWidthDps="255"
             launcher:minHeightDps="400"
             launcher:iconImageSize="48"
-            launcher:iconTextSize="12.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
     </grid-option>
 
     <grid-option
         launcher:name="5_by_6"
+        launcher:startAlignTaskbar="true"
+        launcher:startAlignTaskbarLandscape="true"
         launcher:numRows="6"
         launcher:numColumns="5"
         launcher:numFolderRows="5"
@@ -239,17 +188,14 @@
             launcher:minWidthDps="406"
             launcher:minHeightDps="694"
             launcher:iconImageSize="56"
-            launcher:iconTextSize="12.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
     </grid-option>
 
     <grid-option
         launcher:name="5_by_7"
+        launcher:startAlignTaskbar="true"
+        launcher:startAlignTaskbarLandscape="true"
         launcher:numRows="7"
         launcher:numColumns="5"
         launcher:numFolderRows="6"
@@ -264,17 +210,14 @@
             launcher:minWidthDps="406"
             launcher:minHeightDps="694"
             launcher:iconImageSize="56"
-            launcher:iconTextSize="12.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
     </grid-option>
 
     <grid-option
         launcher:name="6_by_5"
+        launcher:startAlignTaskbar="true"
+        launcher:startAlignTaskbarLandscape="true"
         launcher:numRows="5"
         launcher:numColumns="6"
         launcher:numSearchContainerColumns="3"
@@ -293,26 +236,6 @@
             launcher:minWidthDps="900"
             launcher:minHeightDps="820"
             launcher:iconImageSize="60"
-            launcher:iconTextSize="14"
-            launcher:borderSpaceHorizontal="16"
-            launcher:borderSpaceVertical="64"
-            launcher:borderSpaceLandscapeHorizontal="64"
-            launcher:borderSpaceLandscapeVertical="16"
-            launcher:horizontalMargin="54"
-            launcher:horizontalMarginLandscape="120"
-            launcher:allAppsCellWidth="96"
-            launcher:allAppsCellHeight="142"
-            launcher:allAppsCellWidthLandscape="126"
-            launcher:allAppsCellHeightLandscape="126"
-            launcher:allAppsIconSize="60"
-            launcher:allAppsIconTextSize="14"
-            launcher:allAppsBorderSpaceHorizontal="8"
-            launcher:allAppsBorderSpaceVertical="16"
-            launcher:allAppsBorderSpaceLandscape="16"
-            launcher:hotseatBarBottomSpace="76"
-            launcher:hotseatBarBottomSpaceLandscape="40"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
     </grid-option>
@@ -351,6 +274,8 @@
 
     <grid-option
         launcher:name="6_by_6"
+        launcher:startAlignTaskbar="true"
+        launcher:startAlignTaskbarLandscape="true"
         launcher:numRows="6"
         launcher:numColumns="6"
         launcher:numFolderRows="5"
@@ -365,11 +290,6 @@
             launcher:minWidthDps="406"
             launcher:minHeightDps="694"
             launcher:iconImageSize="48"
-            launcher:iconTextSize="12.0"
-            launcher:allAppsBorderSpace="16"
-            launcher:allAppsCellHeight="104"
-            launcher:startAlignTaskbar="true"
-            launcher:startAlignTaskbarLandscape="true"
             launcher:canBeDefault="true" />
 
     </grid-option>
