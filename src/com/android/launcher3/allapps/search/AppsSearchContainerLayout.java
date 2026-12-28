@@ -190,7 +190,7 @@ public class AppsSearchContainerLayout extends ExtendedEditText
             return;
         }
         if (items != null) {
-            mAppsView.setSearchResults(items);
+            mAppsView.setSearchResults(items, /* shouldScrollToTopOnChange */ true);
         }
     }
 
