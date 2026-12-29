@@ -156,6 +156,10 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
         }
     }
 
+    open override fun focusSearchField() {
+        getEditText()?.showKeyboard()
+    }
+
     open override fun setFocusedResultTitle(
         title: CharSequence?,
         subtitle: CharSequence?,
