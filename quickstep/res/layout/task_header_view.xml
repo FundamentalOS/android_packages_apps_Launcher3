@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?><!--
      Copyright (C) 2025 The Android Open Source Project
+     Copyright (C) 2026 FundamentalOS
 
      Licensed under the Apache License, Version 2.0 (the "License");
      you may not use this file except in compliance with the License.
@@ -46,7 +47,7 @@
         android:fadingEdgeLength="@dimen/task_header_title_fading_edge_length"
         android:singleLine="true"
         android:textColor="@color/materialColorOnSecondaryContainer"
-        android:fontFamily="google-sans-flex"
+        android:fontFamily="sans-serif"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toEndOf="@id/header_app_icon"
         app:layout_constraintEnd_toStartOf="@id/header_close_button"
