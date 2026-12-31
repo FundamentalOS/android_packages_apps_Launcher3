@@ -35,6 +35,7 @@ import android.content.Context;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.SurfaceControl;
 import android.window.IRemoteTransitionFinishedCallback;
@@ -74,7 +75,9 @@ import java.util.function.Consumer;
  *   <li>The launcher asks the system for the recents transition of a gesture, which is merged into
  *       the launch ({@link #claim}). The remote transition of the launch calls
  *       {@link #freezeForMerge} before it lets the merge finish the launch. On the main thread,
- *       the animation is stopped, and the last place of the window is kept.
+ *       the animation is stopped, and the last place of the window is kept. If the icon still
+ *       fades to the window, the animation plays on until the window is opaque, and is stopped
+ *       then.
  *   <li>The finish of the launch puts the window in that place, on its own layer, see
  *       {@link Session#wrapFinish}. The session becomes a {@link HandedOff}.
  *   <li>The gesture takes it with {@link #takeFor}, and draws the first frame with it. If there is
@@ -96,7 +99,11 @@ public final class LaunchHandoff {
      */
     private static final int TRANSIT_START_RECENTS_TRANSITION = TRANSIT_FIRST_CUSTOM + 21;
 
-    /** How long the system waits for the main thread to stop the animation. */
+    /**
+     * How long the system waits for the main thread to stop the animation. This includes the time
+     * in which the animation plays on because the window is not opaque yet, which is less than
+     * 100 ms.
+     */
     private static final long FREEZE_WAIT_MS = 150;
     /** How long a window that was handed off waits for a gesture to take it. */
     private static final long HANDED_OFF_TIMEOUT_MS = 500;
@@ -104,6 +111,8 @@ public final class LaunchHandoff {
     private static final int UNDECIDED = 0;
     private static final int FROZEN = 1;
     private static final int REJECTED = 2;
+    // The main thread has the request, and has not stopped the animation yet
+    private static final int WAITING = 3;
 
     private static final LaunchHandoff INSTANCE = new LaunchHandoff();
 
@@ -289,6 +298,19 @@ public final class LaunchHandoff {
     }
 
     /**
+     * Called before a gesture sets the background state. That can be before the system asks to
+     * finish the launch for the gesture, and the new state would cancel the animation, which
+     * leaves nothing to hand off. If the launch is claimed by a gesture, its animation is taken
+     * off the state manager like in {@link #keepLaunchAnimation}.
+     */
+    @MainThread
+    public void keepClaimedLaunchAnimation(@NonNull StateManager<?, ?> stateManager) {
+        if (isLaunchClaimed()) {
+            keepLaunchAnimation(stateManager);
+        }
+    }
+
+    /**
      * Records that {@code claimant}, the state of a gesture, has asked for the recents transition
      * with the key that asks for a hand off. {@link #abandonFor} with the same object lets the
      * window go if that transition does not start.
@@ -321,10 +343,15 @@ public final class LaunchHandoff {
         }
         final CountDownLatch done = new CountDownLatch(1);
         MAIN_EXECUTOR.execute(() -> {
+            boolean called = false;
             try {
-                session.freezeOnMain();
+                // This may return before the animation is stopped, see Session#mPendingFreeze.
+                session.freezeOnMain(done::countDown);
+                called = true;
             } finally {
-                done.countDown();
+                if (!called) {
+                    done.countDown();
+                }
             }
         });
         try {
@@ -336,7 +363,13 @@ public final class LaunchHandoff {
                 Log.w(TAG, "Main thread did not stop the launch in time");
                 return;
             }
-            // The main thread has started, it will be quick.
+            if (session.mDecision.compareAndSet(WAITING, REJECTED)) {
+                // The window did not get opaque in time.
+                Log.w(TAG, "Not handed off: the animation was not stopped in time");
+                MAIN_EXECUTOR.execute(session::onFreezeTimedOut);
+                return;
+            }
+            // The main thread stops the animation right now, it will be quick.
             done.await(FREEZE_WAIT_MS * 4, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -477,21 +510,33 @@ public final class LaunchHandoff {
 
     /**
      * To be called when the recents transition that {@code claimant} asked for does not start, or
-     * is not needed anymore. If a window was handed off for it, it is put back to full size. A
-     * claim, or a window, of another gesture stays.
+     * is not needed anymore. If a window was handed off for it, it is put back to full size, and
+     * a launch that plays on to be handed off to it finishes without that. A claim, or a window,
+     * of another gesture stays.
      */
     @MainThread
     public void abandonFor(@NonNull Object claimant, @NonNull String reason) {
+        final Session waiting;
         final HandedOff handedOff;
         synchronized (this) {
             if (mClaimant == claimant) {
                 mClaimant = null;
+                waiting = mSession;
+            } else {
+                waiting = null;
             }
-            if (mHandedOff == null || mHandedOff.mClaimant != claimant) {
-                return;
+            if (mHandedOff != null && mHandedOff.mClaimant == claimant) {
+                handedOff = mHandedOff;
+                mHandedOff = null;
+            } else {
+                handedOff = null;
             }
-            handedOff = mHandedOff;
-            mHandedOff = null;
+        }
+        if (waiting != null) {
+            waiting.resolvePendingFreeze("the gesture does not take the window");
+        }
+        if (handedOff == null) {
+            return;
         }
         MAIN_EXECUTOR.getHandler().removeCallbacks(handedOff.mTimeout);
         handedOff.abandon(reason);
@@ -559,13 +604,21 @@ public final class LaunchHandoff {
         private float mBlurRadius;
         private final ArrayList<Consumer<Visuals>> mBeforeCancel = new ArrayList<>();
         private final ArrayList<Consumer<Visuals>> mAfterCancel = new ArrayList<>();
-        // What is kept behind the window, null if it is not kept
+        // What is kept behind the window, null until the animation is stopped for a hand off
         private volatile Visuals mVisuals;
         private boolean mFrozen;
         // Also read on binder threads
         private volatile boolean mTracking = true;
         private boolean mLastValid;
+        // A frame said that the window can not be handed off
+        private boolean mFrameRefused;
         private final HandoffWindowState mLast = new HandoffWindowState();
+        // Set while the system waits for the animation to be stopped, and the animation plays on
+        // because the window is not opaque yet. To be run once that is decided. Main thread only.
+        @Nullable
+        private Runnable mPendingFreeze;
+        private boolean mResolvePosted;
+        private long mPendingSince;
 
         private Session(int taskId, SurfaceControl task, SurfaceControl home,
                 @Nullable SurfaceControl wallpaper) {
@@ -589,6 +642,7 @@ public final class LaunchHandoff {
                 @Override
                 public void onAnimationEnd(Animator a) {
                     mAnimationEnded = true;
+                    resolvePendingFreeze("the animation ended");
                 }
             });
         }
@@ -608,8 +662,9 @@ public final class LaunchHandoff {
 
         /**
          * Records where the animation put the window in its last frame. Call it for every frame,
-         * with what was given to the layer. Frames in which the window is not yet fully opaque
-         * should call {@link #invalidateFrame} instead.
+         * with what was given to the layer. The window is handed off only from a frame in which
+         * it is opaque. If the system waits for that, the animation is stopped after the first
+         * such frame.
          */
         @MainThread
         public void recordFrame(@NonNull Matrix matrix, @NonNull Rect crop, float cornerRadius,
@@ -622,6 +677,10 @@ public final class LaunchHandoff {
             mLast.cornerRadius = cornerRadius;
             mLast.alpha = alpha;
             mLastValid = true;
+            mFrameRefused = false;
+            if (mPendingFreeze != null && alpha >= 1f) {
+                postResolvePendingFreeze(null);
+            }
         }
 
         /** Records what the animation wrote to the scrim behind the window in the last frame. */
@@ -644,8 +703,7 @@ public final class LaunchHandoff {
         /**
          * Adds what runs on the main thread when the animation is stopped for a hand off, before
          * and after it is cancelled, with the visuals to keep what is behind the window in. When
-         * it runs after, the listeners of the animation have run. They are not called if the
-         * gesture is already past the background state, as nothing is kept then.
+         * it runs after, the listeners of the animation have run.
          */
         @MainThread
         public void addFreezeCallbacks(@Nullable Consumer<Visuals> beforeCancel,
@@ -658,11 +716,16 @@ public final class LaunchHandoff {
             }
         }
 
-        /** The window is not in a place that can be handed off. */
+        /** The window is not in a place that can be handed off, and will not get there. */
         @MainThread
         public void invalidateFrame() {
-            if (!mFrozen) {
-                mLastValid = false;
+            if (mFrozen) {
+                return;
+            }
+            mLastValid = false;
+            mFrameRefused = true;
+            if (mPendingFreeze != null) {
+                postResolvePendingFreeze("the window can not be handed off");
             }
         }
 
@@ -681,34 +744,124 @@ public final class LaunchHandoff {
             }
         }
 
-        /** Runs on the main thread, in the middle of the merge of the recents transition. */
+        /**
+         * Runs on the main thread, in the middle of the merge of the recents transition. Stops
+         * the animation, or lets it play on until the window is opaque and stops it then.
+         * {@code done} is run when it is decided whether the window is handed off.
+         */
         @MainThread
-        private void freezeOnMain() {
-            if (!mDecision.compareAndSet(UNDECIDED, FROZEN)) {
+        private void freezeOnMain(@NonNull Runnable done) {
+            if (!mDecision.compareAndSet(UNDECIDED, WAITING)) {
                 if (mDecision.get() == REJECTED) {
                     // The system did not wait for this, the launch finishes without a hand off.
                     cancelAnimation();
                 }
+                done.run();
                 return;
             }
-            final AnimatorSet animation = mAnimation;
-            if (!isInFlight() || !mLastValid || !mLast.isUsable() || mLast.alpha < 1f) {
-                mDecision.set(REJECTED);
+            final String refused = whyNotHandedOff();
+            if (refused != null) {
+                reject(refused);
+                done.run();
+                return;
+            }
+            if (!mLastValid || mLast.alpha < 1f) {
+                // The icon still fades to the window, or the first frame is still to come. The
+                // animation plays on, and what is seen stays continuous. See recordFrame().
+                mPendingFreeze = done;
+                mPendingSince = SystemClock.uptimeMillis();
+                return;
+            }
+            freezeNow(0);
+            done.run();
+        }
+
+        /** Why the window can not be handed off, or null if it can, now or in a later frame. */
+        @MainThread
+        @Nullable
+        private String whyNotHandedOff() {
+            if (!isInFlight()) {
+                return "the animation of the icon does not play";
+            }
+            if (mFrameRefused) {
+                return "the window can not be handed off";
+            }
+            if (mLastValid && !mLast.isUsable()) {
+                return "the window is in a place that the gesture can not continue";
+            }
+            return null;
+        }
+
+        /** The launch finishes without a hand off, as it did before. */
+        @MainThread
+        private void reject(@NonNull String reason) {
+            if (mDecision.compareAndSet(WAITING, REJECTED)) {
+                Log.d(TAG, "Not handed off: " + reason);
+            }
+            cancelAnimation();
+        }
+
+        /**
+         * Decides a request that waited for the window to get opaque. Called for a frame of the
+         * animation, so the animation is not stopped from inside its own update.
+         */
+        @MainThread
+        private void postResolvePendingFreeze(@Nullable String refused) {
+            if (mResolvePosted) {
+                return;
+            }
+            mResolvePosted = true;
+            MAIN_EXECUTOR.getHandler().postAtFrontOfQueue(() -> resolvePendingFreeze(refused));
+        }
+
+        @MainThread
+        private void resolvePendingFreeze(@Nullable String refused) {
+            final Runnable done = mPendingFreeze;
+            if (done == null) {
+                return;
+            }
+            mPendingFreeze = null;
+            try {
+                final String reason = refused != null ? refused : whyNotHandedOff();
+                if (reason != null) {
+                    reject(reason);
+                } else {
+                    freezeNow(SystemClock.uptimeMillis() - mPendingSince);
+                }
+            } finally {
+                done.run();
+            }
+        }
+
+        /** The system has stopped waiting, and finishes the launch without a hand off. */
+        @MainThread
+        private void onFreezeTimedOut() {
+            mPendingFreeze = null;
+            cancelAnimation();
+        }
+
+        /** Stops the animation where it is, and keeps the place of the window. */
+        @MainThread
+        private void freezeNow(long waitedMs) {
+            if (!mDecision.compareAndSet(WAITING, FROZEN)) {
+                // The system did not wait for this, the launch finishes without a hand off.
                 cancelAnimation();
                 return;
             }
+            Log.d(TAG, "Handed off, after waiting " + waitedMs + " ms for the window");
+            final AnimatorSet animation = mAnimation;
             mFrozen = true;
             mHandedState = new HandoffWindowState(mLast);
             mHandoffRequested = true;
             final LaunchHandoff handoff = LaunchHandoff.get();
-            // A gesture that has set the background state has nothing to continue.
-            final Visuals visuals = handoff.mThresholdReached ? null : new Visuals();
+            // A gesture that has set the background state lets go of this when it takes the
+            // window, see takeFor(). Until then the backdrop is where the scrim was, and what is
+            // behind the window does not change in the frame in which the launch finishes.
+            final Visuals visuals = new Visuals();
             mVisuals = visuals;
-            if (visuals != null) {
-                handoff.mActiveVisuals.add(visuals);
-                for (Consumer<Visuals> callback : mBeforeCancel) {
-                    callback.accept(visuals);
-                }
+            handoff.mActiveVisuals.add(visuals);
+            for (Consumer<Visuals> callback : mBeforeCancel) {
+                callback.accept(visuals);
             }
             // The animation stops where it is. Its listeners do what they did if it was cancelled
             // by anything else, except for what puts the home screen back, see getHandingOffVisuals().
@@ -719,10 +872,8 @@ public final class LaunchHandoff {
             } finally {
                 handoff.mHandingOffVisuals = null;
             }
-            if (visuals != null) {
-                for (Consumer<Visuals> callback : mAfterCancel) {
-                    callback.accept(visuals);
-                }
+            for (Consumer<Visuals> callback : mAfterCancel) {
+                callback.accept(visuals);
             }
         }
 

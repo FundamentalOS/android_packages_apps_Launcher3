@@ -1206,8 +1206,9 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                                 .setCornerRadius(mWindowRadius.value)
                                 .setShadowRadius(mShadowRadius.value);
                         if (handoffSession != null) {
-                            // Only a window that is fully drawn and not rotated can be handed off
-                            if (mIconAlpha.value == 0f && rotationChange == 0) {
+                            // A rotated window can not be handed off. One that the icon still
+                            // fades to is handed off once it is opaque, the session waits for it.
+                            if (rotationChange == 0) {
                                 handoffSession.recordFrame(matrix, crop, mWindowRadius.value,
                                         1f - mIconAlpha.value);
                             } else {

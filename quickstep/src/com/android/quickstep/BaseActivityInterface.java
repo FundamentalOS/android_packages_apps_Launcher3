@@ -171,6 +171,10 @@ public abstract class BaseActivityInterface<STATE_TYPE extends BaseState<STATE_T
                 resetState = mActivity.getStateManager().getRestState();
             }
             mActivity.getStateManager().setRestState(resetState);
+            // The new state cancels the animation of a launch that is still playing. If this
+            // gesture is about to take the window of that launch, the animation has to play on
+            // until then.
+            LaunchHandoff.get().keepClaimedLaunchAnimation(mActivity.getStateManager());
             mActivity.getStateManager().goToState(mBackgroundState, false);
             // If a window was handed to this gesture, what was kept behind it is not needed now.
             LaunchHandoff.get().onBackgroundStateReached();
