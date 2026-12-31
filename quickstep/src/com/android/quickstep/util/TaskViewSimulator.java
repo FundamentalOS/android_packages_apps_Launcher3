@@ -66,6 +66,8 @@ import com.android.systemui.shared.recents.utilities.PreviewPositionHelper;
 import com.android.wm.shell.shared.split.SplitBounds;
 import com.android.wm.shell.shared.split.SplitScreenConstants;
 
+import java.util.function.Consumer;
+
 /**
  * A utility class which emulates the layout behavior of TaskView and RecentsView
  */
@@ -627,8 +629,22 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
      * surface transaction
      */
     public void apply(TransformParams params, @Nullable SurfaceTransaction surfaceTransaction) {
+        apply(params, surfaceTransaction, null /* beforeApply */);
+    }
+
+    /**
+     * Applies the target to the previously set parameters, optionally with an overridden
+     * surface transaction. {@code beforeApply} is called with the transaction after the matrix,
+     * crop and corner radius are computed, and before the transaction is applied, so that the
+     * caller can add to it what has to happen in the same frame. If a transaction is given,
+     * nothing is added to it by this method except by {@code beforeApply}.
+     *
+     * @return false if there was nothing to apply it to, and {@code beforeApply} was not called
+     */
+    public boolean apply(TransformParams params, @Nullable SurfaceTransaction surfaceTransaction,
+            @Nullable Consumer<SurfaceTransaction> beforeApply) {
         if (mDp == null || mThumbnailPosition.isEmpty()) {
-            return;
+            return false;
         }
         if (!mLayoutValid || mOrientationStateId != mOrientationState.getStateId()) {
             mLayoutValid = true;
@@ -710,11 +726,15 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
         applyHandoffBlend();
 
         params.setProgress(1f - fullScreenProgress);
-        params.applySurfaceParams(surfaceTransaction == null
-                ? params.createSurfaceParams(this) : surfaceTransaction);
+        final SurfaceTransaction transaction = surfaceTransaction == null
+                ? params.createSurfaceParams(this) : surfaceTransaction;
+        if (beforeApply != null) {
+            beforeApply.accept(transaction);
+        }
+        params.applySurfaceParams(transaction);
 
         if (!DEBUG) {
-            return;
+            return true;
         }
         Log.d(TAG, "progress: " + fullScreenProgress
                 + " carouselScale: " + carouselScale.value
@@ -732,6 +752,7 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
                 + " recentsScroll: " + recentsViewScroll.value
                 + " pivot: " + mPivot
         );
+        return true;
     }
 
     @Override

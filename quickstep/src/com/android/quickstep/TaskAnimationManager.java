@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -57,6 +58,7 @@ import com.android.quickstep.dagger.QuickstepBaseAppComponent;
 import com.android.quickstep.fallback.RecentsState;
 import com.android.quickstep.util.ActiveGestureLog;
 import com.android.quickstep.util.ActiveGestureProtoLogProxy;
+import com.android.quickstep.util.LaunchHandoff;
 import com.android.quickstep.util.SystemUiFlagUtils;
 import com.android.quickstep.views.RecentsView;
 import com.android.quickstep.views.RecentsViewContainer;
@@ -455,9 +457,20 @@ public class TaskAnimationManager implements RecentsAnimationCallbacks.RecentsAn
             });
         }
 
-        mRecentsAnimationStartPending = getSystemUiProxy().startRecentsTransition(intent,
-                options, mCallbacks, gestureState.useSyntheticRecentsTransition(), null,
-                mDisplayId);
+        // If the app that the gesture interrupts is still opening, its window is left where it
+        // is for the gesture to take, and Shell has to know not to move it.
+        final boolean keepTaskTransform = !gestureState.useSyntheticRecentsTransition()
+                && LaunchHandoff.get().isLaunchInFlight();
+        if (keepTaskTransform) {
+            LaunchHandoff.get().claim(gestureState);
+            mRecentsAnimationStartPending = getSystemUiProxy().startRecentsTransition(intent,
+                    options, mCallbacks, false /* useSyntheticRecentsTransition */, null,
+                    mDisplayId, true /* keepTaskTransform */);
+        } else {
+            mRecentsAnimationStartPending = getSystemUiProxy().startRecentsTransition(intent,
+                    options, mCallbacks, gestureState.useSyntheticRecentsTransition(), null,
+                    mDisplayId);
+        }
 
         if (containerInterface.getCreatedContainer()
                 instanceof RecentsSurfaceManager recentsSurfaceManager) {

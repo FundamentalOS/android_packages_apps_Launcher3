@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2018 The Android Open Source Project
- * Copyright (C) 2026 FundamentalOS
+ * Copyright (C) 2026-2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -165,6 +165,8 @@ import com.android.quickstep.util.AlreadyStartedBackAnimState;
 import com.android.quickstep.util.AnimatorBackState;
 import com.android.quickstep.util.BackAnimState;
 import com.android.quickstep.util.CrossDisplayMoveTransition;
+import com.android.quickstep.util.LaunchHandoff;
+import com.android.quickstep.util.LaunchHandoffTransition;
 import com.android.quickstep.util.MultiValueUpdateListener;
 import com.android.quickstep.util.RectFSpringAnim;
 import com.android.quickstep.util.RectFSpringAnim.DefaultSpringConfig;
@@ -354,7 +356,10 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                         boolean keyguardGoingAwayOrWaking, boolean behindDesktop,
                         boolean skipHomeRevealAnimation) {
                     if (isVisible && mLauncher.isInState(NORMAL) && !mIsLauncherAnimating
-                            && !keyguardGoingAwayOrWaking && !skipHomeRevealAnimation) {
+                            && !keyguardGoingAwayOrWaking && !skipHomeRevealAnimation
+                            // This reveal cancels the animation of an app that is opening, when
+                            // a gesture is about to take the window of that animation.
+                            && !LaunchHandoff.get().isLaunchClaimed()) {
                         mIsLauncherAnimating = true;
                         final boolean skipScalingAnimation =
                                 disableHomeAnimationWhenSlidingToDesk() && behindDesktop;
@@ -560,7 +565,9 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
     ) {
         IRemoteTransition defaultAppLaunchTransition = defaultAppLaunchRunner.toRemoteTransition();
         IRemoteTransition crossDisplayMoveTransition = new MoveDisplayChangeRunner(this);
-        mAppLaunchTransition = new RemoteTransitionPickerDelegate(
+        // A gesture that interrupts the launch can take over the window, see LaunchHandoff.
+        mAppLaunchTransition = new LaunchHandoffTransition(mLauncher.getApplicationContext(),
+                new RemoteTransitionPickerDelegate(
                 (info) -> {
                     if (!crossDisplayTransitionV2()
                             && CrossDisplayMoveTransition.isCrossDisplayMove(info)) {
@@ -589,7 +596,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                     } else {
                         return defaultAppLaunchTransition;
                     }
-                });
+                }));
         return IRemoteTransitionEx.toWeakRef(mAppLaunchTransition);
     }
 
@@ -673,10 +680,21 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
         // before our internal listeners.
         mLauncher.getStateManager().setCurrentAnimation(anim);
 
+        // If a gesture interrupts this launch, the window can be handed to it where it is.
+        final LaunchHandoff.Session handoffSession = launcherClosing
+                ? LaunchHandoff.get().getSessionForTask(
+                        AnimatedSurfaces.from(appSurfaces, wallpaperSurfaces, nonAppSurfaces,
+                                AnimatedSurface.Mode.OPENING).getFirstSurfaceTaskId())
+                : null;
+        if (handoffSession != null) {
+            handoffSession.attachAnimation(anim);
+        }
+
         // Note: the targetBounds are relative to the launcher
         int startDelay = getSingleFrameMs(mLauncher);
         Animator windowAnimator = getOpeningWindowAnimators(
-                v, appSurfaces, wallpaperSurfaces, nonAppSurfaces, launcherClosing);
+                v, appSurfaces, wallpaperSurfaces, nonAppSurfaces, launcherClosing,
+                handoffSession);
         windowAnimator.setStartDelay(startDelay);
         anim.play(windowAnimator);
         if (launcherClosing) {
@@ -910,7 +928,8 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             AnimatedSurface[] appSurfaces,
             AnimatedSurface[] wallpaperSurfaces,
             AnimatedSurface[] nonAppSurfaces,
-            boolean launcherClosing) {
+            boolean launcherClosing,
+            @Nullable LaunchHandoff.Session handoffSession) {
         AnimatedSurfaces openingSurfaces = AnimatedSurfaces.from(appSurfaces,
                 wallpaperSurfaces, nonAppSurfaces, AnimatedSurface.Mode.OPENING);
         int rotationChange = getRotationChange(appSurfaces);
@@ -1120,6 +1139,11 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                     return;
                 }
 
+                if (handoffSession != null && handoffSession.isFrozen()) {
+                    // The window was handed to a gesture, that is the only one to move it now.
+                    return;
+                }
+
                 SurfaceTransaction transaction = new SurfaceTransaction();
 
                 for (int i = appSurfaces.length - 1; i >= 0; i--) {
@@ -1150,6 +1174,15 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                                 .setAlpha(1f - mIconAlpha.value)
                                 .setCornerRadius(mWindowRadius.value)
                                 .setShadowRadius(mShadowRadius.value);
+                        if (handoffSession != null) {
+                            // Only a window that is fully drawn and not rotated can be handed off
+                            if (mIconAlpha.value == 0f && rotationChange == 0) {
+                                handoffSession.recordFrame(matrix, crop, mWindowRadius.value,
+                                        1f - mIconAlpha.value);
+                            } else {
+                                handoffSession.invalidateFrame();
+                            }
+                        }
                     } else if (AnimatedSurfaceUtils.isClosing(surface)) {
                         if (surface.localBounds != null) {
                             tmpPos.set(surface.localBounds.left, surface.localBounds.top);
@@ -1576,6 +1609,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
     }
 
     public void onActivityDestroyed() {
+        LaunchHandoff.get().onLauncherDestroyed();
         mCleanupTask.executeAllAndDestroy();
         unregisterRemoteAnimations();
         unregisterRemoteTransitions();

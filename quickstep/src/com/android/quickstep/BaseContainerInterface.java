@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2024 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -75,6 +76,7 @@ import com.android.quickstep.fallback.RecentsState;
 import com.android.quickstep.orientation.RecentsPagedOrientationHandler;
 import com.android.quickstep.util.AnimatorControllerWithResistance;
 import com.android.quickstep.util.ContextInitListener;
+import com.android.quickstep.util.LaunchHandoff;
 import com.android.quickstep.views.RecentsView;
 import com.android.quickstep.views.RecentsViewContainer;
 import com.android.systemui.shared.recents.model.ThumbnailData;
@@ -423,6 +425,9 @@ public abstract class BaseContainerInterface<STATE_TYPE extends BaseState<STATE_
         if (container == null) {
             return;
         }
+        // An app that is still opening may be handed to the gesture that started after the one
+        // that is cleaned up here, changing the state must not cancel its animation.
+        LaunchHandoff.get().keepLaunchAnimation(container.getStateManager());
         STATE_TYPE startState = container.getStateManager().getRestState();
         final var context = container.asContext();
         DesktopVisibilityController desktopVisibilityController =

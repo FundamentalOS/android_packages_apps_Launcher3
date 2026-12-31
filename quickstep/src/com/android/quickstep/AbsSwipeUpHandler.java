@@ -16,6 +16,7 @@
  */
 package com.android.quickstep;
 
+import static android.app.ActivityTaskManager.INVALID_TASK_ID;
 import static android.app.WindowConfiguration.ACTIVITY_TYPE_HOME;
 import static android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM;
 import static android.view.Surface.ROTATION_0;
@@ -162,6 +163,7 @@ import com.android.quickstep.util.AnimatorControllerWithResistance;
 import com.android.quickstep.util.ContextInitListener;
 import com.android.quickstep.util.InputConsumerProxy;
 import com.android.quickstep.util.InputProxyHandlerFactory;
+import com.android.quickstep.util.LaunchHandoff;
 import com.android.quickstep.util.MotionPauseDetector;
 import com.android.quickstep.util.RecentsOrientedState;
 import com.android.quickstep.util.RectFSpringAnim;
@@ -170,6 +172,7 @@ import com.android.quickstep.util.SurfaceTransaction;
 import com.android.quickstep.util.SurfaceTransactionApplier;
 import com.android.quickstep.util.SwipePipToHomeAnimator;
 import com.android.quickstep.util.TaskViewSimulator;
+import com.android.quickstep.util.TransformParams;
 import com.android.quickstep.views.RecentsView;
 import com.android.quickstep.views.RecentsViewContainer;
 import com.android.quickstep.views.TaskContainer;
@@ -456,6 +459,7 @@ public abstract class AbsSwipeUpHandler<
                 mContainerInterface.createActivityInitListener(this::onActivityInit);
         mLauncherOnDestroyCallback = () -> {
             ActiveGestureProtoLogProxy.logLauncherDestroyed();
+            LaunchHandoff.get().abandonFor(mGestureState, "launcher destroyed");
             // Set STATE_HANDLER_INVALIDATED before clearing STATE_LAUNCHER_PRESENT so that
             // invalidateHandlerWithLauncher can run
             mStateCallback.setStateOnUiThread(STATE_HANDLER_INVALIDATED);
@@ -1147,6 +1151,8 @@ public abstract class AbsSwipeUpHandler<
             initTransitionEndpoints(dp);
         }
 
+        applyLaunchHandoff(targets);
+
         // Notify when the animation starts
         if (!mRecentsAnimationStartCallbacks.isEmpty()) {
             for (Runnable action : new ArrayList<>(mRecentsAnimationStartCallbacks)) {
@@ -1159,6 +1165,55 @@ public abstract class AbsSwipeUpHandler<
         mStateCallback.runOnceAtState(STATE_APP_CONTROLLER_RECEIVED | STATE_GESTURE_STARTED,
                 this::startInterceptingTouchesForGesture);
         mStateCallback.setStateOnUiThread(STATE_APP_CONTROLLER_RECEIVED);
+    }
+
+    /**
+     * If this gesture interrupted the animation that opens an app, takes the window where that
+     * animation left it, and draws the first frame with it right away. The gesture moves the window
+     * from there, see {@link TaskViewSimulator#setHandoffState}.
+     */
+    private void applyLaunchHandoff(@NonNull RecentsAnimationTargets targets) {
+        RemoteAnimationTarget appTarget = null;
+        int appCount = 0;
+        for (RemoteAnimationTarget app : targets.apps) {
+            if (app.windowConfiguration.getActivityType() != ACTIVITY_TYPE_HOME) {
+                appTarget = app;
+                appCount++;
+            }
+        }
+        final LaunchHandoff.HandedOff handedOff = LaunchHandoff.get().takeFor(
+                appCount == 1 ? appTarget.taskId : INVALID_TASK_ID);
+        if (handedOff == null) {
+            return;
+        }
+        if (appTarget == null || mRemoteTargetHandles.length != 1
+                || mGestureState.useSyntheticRecentsTransition()) {
+            handedOff.abandon("not a single app");
+            return;
+        }
+        final RemoteAnimationTarget target = appTarget;
+        final TaskViewSimulator tvs = mRemoteTargetHandles[0].getTaskViewSimulator();
+        final TransformParams params = mRemoteTargetHandles[0].getTransformParams();
+        tvs.setHandoffState(handedOff.getState());
+        tvs.setHandoffBlend(1f);
+        if (!tvs.hasHandoff()) {
+            handedOff.abandon("state not usable");
+            return;
+        }
+        // The old layer of the task gets its state back, and the new layer of the transition gets
+        // the place of the window, in one transaction. If the window is drawn twice or not at all
+        // in between, it jumps.
+        final boolean applied = tvs.apply(params, new SurfaceTransaction(), transaction -> {
+            tvs.onBuildTargetParams(transaction.forSurface(target.leash), target, params);
+            handedOff.resetTaskLayer(transaction.getTransaction());
+        });
+        if (applied) {
+            handedOff.release();
+            tvs.startHandoffBlend(this::applyScrollAndTransform);
+        } else {
+            tvs.clearHandoff();
+            handedOff.abandon("first frame not drawn");
+        }
     }
 
     @Override
@@ -1174,6 +1229,7 @@ public abstract class AbsSwipeUpHandler<
     }
 
     private void cleanUpOnFailedRecentsAnimation(@NonNull String reason) {
+        LaunchHandoff.get().abandonFor(mGestureState, reason);
         mContextInitListener.unregister(reason);
         mStateCallback.setStateOnUiThread(STATE_GESTURE_CANCELLED | STATE_HANDLER_INVALIDATED);
         // Defer clearing the controller and the targets until after we've updated the state
@@ -2620,6 +2676,7 @@ public abstract class AbsSwipeUpHandler<
 
     private void invalidateHandler() {
         runActionOnRemoteHandles(handle -> handle.getTaskViewSimulator().clearHandoff());
+        LaunchHandoff.get().abandonFor(mGestureState, "handler invalidated");
         if (!mContainerInterface.isInLiveTileMode() || mGestureState.getEndTarget() != RECENTS) {
             mInputConsumerProxy.destroy();
             mTaskAnimationManager.setLiveTileCleanUpHandler(null);

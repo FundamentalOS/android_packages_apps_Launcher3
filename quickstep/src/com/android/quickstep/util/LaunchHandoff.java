@@ -1,0 +1,753 @@
+/*
+ * Copyright (C) 2027 FundamentalOS
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.android.quickstep.util;
+
+import static android.app.WindowConfiguration.ACTIVITY_TYPE_HOME;
+import static android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN;
+import static android.view.Display.DEFAULT_DISPLAY;
+import static android.view.WindowManager.TRANSIT_FIRST_CUSTOM;
+import static android.window.TransitionInfo.FLAG_IS_WALLPAPER;
+import static android.window.TransitionInfo.FLAG_TRANSLUCENT;
+
+import static com.android.launcher3.util.Executors.MAIN_EXECUTOR;
+import static com.android.wm.shell.shared.TransitionUtil.isClosingType;
+import static com.android.wm.shell.shared.TransitionUtil.isOpeningType;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.AnimatorSet;
+import android.animation.ValueAnimator;
+import android.app.ActivityManager;
+import android.content.Context;
+import android.graphics.Matrix;
+import android.graphics.Rect;
+import android.os.RemoteException;
+import android.util.Log;
+import android.view.SurfaceControl;
+import android.window.IRemoteTransitionFinishedCallback;
+import android.window.TransitionInfo;
+import android.window.WindowContainerTransaction;
+
+import androidx.annotation.AnyThread;
+import androidx.annotation.BinderThread;
+import androidx.annotation.GuardedBy;
+import androidx.annotation.MainThread;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.android.launcher3.R;
+import com.android.launcher3.statemanager.StateManager;
+import com.android.wm.shell.shared.TransitionUtil;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Passes a window from the animation that opens an app to the gesture that interrupts it.
+ *
+ * Without this, a gesture that starts while the app is still opening makes the system finish the
+ * opening animation, and the window jumps to full size before the gesture moves it from there.
+ * Here the window is left where the opening animation had it, and the gesture takes it from that
+ * place, see {@link TaskViewSimulator#setHandoffState}.
+ *
+ * The steps:
+ * <ol>
+ *   <li>{@link #beginLaunch}, from the remote transition of the launch, makes a {@link Session}
+ *       for a launch that can be handed off, and keeps copies of the layers that are needed.
+ *   <li>The animation of the icon tells the session where the window is in every frame.
+ *   <li>The launcher asks the system for the recents transition of a gesture, which is merged into
+ *       the launch ({@link #claim}). The remote transition of the launch calls
+ *       {@link #freezeForMerge} before it lets the merge finish the launch. On the main thread,
+ *       the animation is stopped, and the last place of the window is kept.
+ *   <li>The finish of the launch puts the window in that place, on its own layer, see
+ *       {@link Session#wrapFinish}. The session becomes a {@link HandedOff}.
+ *   <li>The gesture takes it with {@link #takeFor}, and draws the first frame with it. If there is
+ *       no gesture to take it, the window is put back to full size, see {@link #abandonFor}.
+ * </ol>
+ */
+public final class LaunchHandoff {
+
+    private static final String TAG = "LaunchHandoff";
+
+    /**
+     * The type of the recents transition. This is TRANSIT_START_RECENTS_TRANSITION of the Shell,
+     * which the launcher can not use.
+     */
+    private static final int TRANSIT_START_RECENTS_TRANSITION = TRANSIT_FIRST_CUSTOM + 21;
+
+    /** How long the system waits for the main thread to stop the animation. */
+    private static final long FREEZE_WAIT_MS = 150;
+    /** How long a window that was handed off waits for a gesture to take it. */
+    private static final long HANDED_OFF_TIMEOUT_MS = 500;
+
+    private static final int UNDECIDED = 0;
+    private static final int FROZEN = 1;
+    private static final int REJECTED = 2;
+
+    private static final LaunchHandoff INSTANCE = new LaunchHandoff();
+
+    /** The launch that is playing, if it can be handed off. */
+    @GuardedBy("this")
+    @Nullable
+    private Session mSession;
+    /** The window that was handed off and waits for a gesture. */
+    @GuardedBy("this")
+    @Nullable
+    private HandedOff mHandedOff;
+    /** The gesture that asked for the recents transition while a launch could be handed off. */
+    @GuardedBy("this")
+    @Nullable
+    private Object mClaimant;
+
+    private LaunchHandoff() { }
+
+    public static LaunchHandoff get() {
+        return INSTANCE;
+    }
+
+    /**
+     * Whether the launcher is set up to hand off, see config_continueLaunchIntoGesture.
+     */
+    public static boolean isEnabled(@NonNull Context context) {
+        // The speed of the animations that can be set in the developer options is not known to
+        // the layers that are put in place by the finish of the launch, nor to the gesture.
+        return ValueAnimator.getDurationScale() == 1f && context.getResources().getBoolean(
+                R.bool.config_continueLaunchIntoGesture);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The launch
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Called when the transition of an app launch starts. Returns the session if the window of this
+     * launch can be handed off: one full screen app opens, the launcher closes, and nothing else
+     * happens. Else returns null and the launch goes on as always.
+     */
+    @BinderThread
+    @Nullable
+    Session beginLaunch(@NonNull Context context, @NonNull TransitionInfo info) {
+        if (!isEnabled(context) || info.getType() >= TRANSIT_FIRST_CUSTOM
+                || info.getRootCount() != 1
+                || info.getRoot(0).getOffset().x != 0 || info.getRoot(0).getOffset().y != 0) {
+            return null;
+        }
+        final TransitionUtil.LeafTaskFilter leafFilter = new TransitionUtil.LeafTaskFilter(info);
+        TransitionInfo.Change app = null;
+        TransitionInfo.Change home = null;
+        TransitionInfo.Change wallpaper = null;
+        for (int i = 0; i < info.getChanges().size(); i++) {
+            final TransitionInfo.Change change = info.getChanges().get(i);
+            if (change.getEndRotation() != change.getStartRotation()) {
+                return null;
+            }
+            if ((change.getFlags() & FLAG_IS_WALLPAPER) != 0) {
+                wallpaper = change;
+                continue;
+            }
+            final ActivityManager.RunningTaskInfo task = change.getTaskInfo();
+            if (task == null || !leafFilter.test(change)) {
+                continue;
+            }
+            if (task.getActivityType() == ACTIVITY_TYPE_HOME) {
+                if (home != null || !isClosingType(change.getMode())) {
+                    return null;
+                }
+                home = change;
+            } else if (isOpeningType(change.getMode()) && app == null) {
+                app = change;
+            } else {
+                // A second app, or an app that is closing or changes
+                return null;
+            }
+        }
+        if (app == null || home == null) {
+            return null;
+        }
+        final ActivityManager.RunningTaskInfo task = app.getTaskInfo();
+        final Rect bounds = app.getEndAbsBounds();
+        if (task.getWindowingMode() != WINDOWING_MODE_FULLSCREEN || task.isFreeform()
+                || task.displayId != DEFAULT_DISPLAY
+                || (app.getFlags() & FLAG_TRANSLUCENT) != 0
+                || bounds.left != 0 || bounds.top != 0 || !app.getLeash().isValid()
+                || !home.getLeash().isValid()) {
+            return null;
+        }
+        final Session session = new Session(task.taskId,
+                new SurfaceControl(app.getLeash(), "LaunchHandoff.task"),
+                new SurfaceControl(home.getLeash(), "LaunchHandoff.home"),
+                wallpaper != null && wallpaper.getLeash().isValid()
+                        ? new SurfaceControl(wallpaper.getLeash(), "LaunchHandoff.wallpaper")
+                        : null);
+        final Session previous;
+        synchronized (this) {
+            previous = mSession;
+            mSession = session;
+        }
+        if (previous != null) {
+            // It may never have got to its finish, then nobody else lets go of its layers.
+            previous.stopTracking();
+            previous.release();
+        }
+        return session;
+    }
+
+    /**
+     * Returns the session of the launch of {@code taskId} that is playing, or null.
+     * To be called on the main thread, by the animation that moves the window.
+     */
+    @MainThread
+    @Nullable
+    public Session getSessionForTask(int taskId) {
+        synchronized (this) {
+            return mSession != null && mSession.mTaskId == taskId ? mSession : null;
+        }
+    }
+
+    /**
+     * Whether a launch is playing that would be handed off to a gesture. The launcher uses this
+     * when it asks for the recents transition.
+     */
+    @MainThread
+    public boolean isLaunchInFlight() {
+        final Session session;
+        synchronized (this) {
+            session = mSession;
+        }
+        return session != null && session.isInFlight();
+    }
+
+    /**
+     * Whether a launch that can be handed off is playing and a gesture has asked for the recents
+     * transition with it. Home becomes visible only after that transition starts, so for a
+     * gesture this is already true then. For other ways to home, such as the home button, it is
+     * false.
+     */
+    @MainThread
+    public boolean isLaunchClaimed() {
+        synchronized (this) {
+            if (mClaimant == null) {
+                return false;
+            }
+        }
+        return isLaunchInFlight();
+    }
+
+    /**
+     * Called before the state of the launcher is reset for a gesture that is cleaned up. If a
+     * launch that can be handed off is playing, its animation is taken off the state manager, so
+     * that it plays on until the window is handed off to a gesture, or it ends, instead of being
+     * cancelled by the new state.
+     */
+    @MainThread
+    public void keepLaunchAnimation(@NonNull StateManager<?, ?> stateManager) {
+        final Session session;
+        synchronized (this) {
+            session = mSession;
+        }
+        if (session != null && session.isInFlight()) {
+            stateManager.releaseCurrentAnimation(session.mAnimation);
+        }
+    }
+
+    /**
+     * Records that {@code claimant}, the state of a gesture, has asked for the recents transition
+     * with the key that asks for a hand off. {@link #abandonFor} with the same object lets the
+     * window go if that transition does not start.
+     */
+    @MainThread
+    public void claim(@NonNull Object claimant) {
+        synchronized (this) {
+            mClaimant = claimant;
+        }
+    }
+
+    /**
+     * Called from the remote transition of the launch before it lets the recents transition
+     * finish the launch. Stops the animation of the icon on the main thread, so that the place
+     * where it leaves the window is known and the finish can put the window there. If that is not
+     * possible, nothing happens and the launch finishes as it did before.
+     */
+    @BinderThread
+    void freezeForMerge(@NonNull Session session, @NonNull TransitionInfo mergingInfo) {
+        final boolean claimed;
+        synchronized (this) {
+            claimed = mClaimant != null;
+        }
+        if (!claimed || mergingInfo.getType() != TRANSIT_START_RECENTS_TRANSITION) {
+            // The merge finishes the launch without a hand off. The animation of the icon is not
+            // cancelled by that, nothing else does it now, so it is done here.
+            MAIN_EXECUTOR.execute(session::cancelAnimation);
+            return;
+        }
+        final CountDownLatch done = new CountDownLatch(1);
+        MAIN_EXECUTOR.execute(() -> {
+            try {
+                session.freezeOnMain();
+            } finally {
+                done.countDown();
+            }
+        });
+        try {
+            if (done.await(FREEZE_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                return;
+            }
+            if (session.mDecision.compareAndSet(UNDECIDED, REJECTED)) {
+                // The main thread is too busy, the launch finishes as it always did.
+                Log.w(TAG, "Main thread did not stop the launch in time");
+                return;
+            }
+            // The main thread has started, it will be quick.
+            done.await(FREEZE_WAIT_MS * 4, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Called when the system will not finish the launch of the session through its callback,
+     * because it was consumed or aborted. The layers go, and the session is not used again.
+     */
+    @AnyThread
+    void onLaunchConsumed(@NonNull Session session) {
+        synchronized (this) {
+            if (mSession == session) {
+                mSession = null;
+            }
+        }
+        session.stopTracking();
+        session.release();
+    }
+
+    /** Called when the launch of the session is over. */
+    @AnyThread
+    private void onLaunchFinished(@NonNull Session session, @Nullable HandedOff handedOff) {
+        final HandedOff replaced;
+        synchronized (this) {
+            if (mSession == session) {
+                mSession = null;
+            }
+            replaced = handedOff != null ? mHandedOff : null;
+            if (handedOff != null) {
+                mHandedOff = handedOff;
+                handedOff.mClaimant = mClaimant;
+            }
+        }
+        if (replaced != null) {
+            MAIN_EXECUTOR.execute(() -> replaced.abandon("replaced"));
+        }
+        if (handedOff != null) {
+            handedOff.mTimeout = () -> abandonIfPending(handedOff, "timeout");
+            MAIN_EXECUTOR.getHandler().postDelayed(handedOff.mTimeout, HANDED_OFF_TIMEOUT_MS);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The gesture
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Returns the window that was handed off for {@code taskId}, if any, and forgets it. The caller
+     * has to draw the first frame with it, and then {@link HandedOff#release() release} it, or if
+     * it can not, {@link HandedOff#abandon abandon} it. If the window is another one than
+     * {@code taskId}, it is put back to full size.
+     */
+    @MainThread
+    @Nullable
+    public HandedOff takeFor(int taskId) {
+        final HandedOff handedOff;
+        synchronized (this) {
+            handedOff = mHandedOff;
+            mHandedOff = null;
+            mClaimant = null;
+        }
+        if (handedOff == null) {
+            return null;
+        }
+        MAIN_EXECUTOR.getHandler().removeCallbacks(handedOff.mTimeout);
+        if (handedOff.mTaskId != taskId) {
+            handedOff.abandon("other task");
+            return null;
+        }
+        return handedOff;
+    }
+
+    /**
+     * To be called when the recents transition that {@code claimant} asked for does not start, or
+     * is not needed anymore. If a window was handed off for it, it is put back to full size. A
+     * claim, or a window, of another gesture stays.
+     */
+    @MainThread
+    public void abandonFor(@NonNull Object claimant, @NonNull String reason) {
+        final HandedOff handedOff;
+        synchronized (this) {
+            if (mClaimant == claimant) {
+                mClaimant = null;
+            }
+            if (mHandedOff == null || mHandedOff.mClaimant != claimant) {
+                return;
+            }
+            handedOff = mHandedOff;
+            mHandedOff = null;
+        }
+        MAIN_EXECUTOR.getHandler().removeCallbacks(handedOff.mTimeout);
+        handedOff.abandon(reason);
+    }
+
+    @MainThread
+    private void abandonIfPending(@NonNull HandedOff handedOff, @NonNull String reason) {
+        synchronized (this) {
+            if (mHandedOff != handedOff) {
+                return;
+            }
+            mHandedOff = null;
+            mClaimant = null;
+        }
+        handedOff.abandon(reason);
+    }
+
+    /**
+     * Called when the launcher is destroyed. The launch can not be handed off anymore.
+     */
+    @MainThread
+    public void onLauncherDestroyed() {
+        final Session session;
+        synchronized (this) {
+            session = mSession;
+        }
+        if (session != null) {
+            session.stopTracking();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+
+    /** What is known about one launch that can be handed off. */
+    public static final class Session {
+
+        private final int mTaskId;
+        // The layers of the task, the launcher, and the wallpaper. Copies that this owns, null
+        // once they are released or moved to a HandedOff.
+        @GuardedBy("this")
+        @Nullable
+        private SurfaceControl mTask;
+        @GuardedBy("this")
+        @Nullable
+        private SurfaceControl mHome;
+        @GuardedBy("this")
+        @Nullable
+        private SurfaceControl mWallpaper;
+
+        private final AtomicInteger mDecision = new AtomicInteger(UNDECIDED);
+        // Set before the animation is cancelled, so that the finish of the launch sees it.
+        private volatile boolean mHandoffRequested = false;
+        private volatile HandoffWindowState mHandedState = null;
+
+        // Main thread only
+        @Nullable
+        private AnimatorSet mAnimation;
+        private boolean mAnimationEnded;
+        private boolean mFrozen;
+        // Also read on binder threads
+        private volatile boolean mTracking = true;
+        private boolean mLastValid;
+        private final HandoffWindowState mLast = new HandoffWindowState();
+
+        private Session(int taskId, SurfaceControl task, SurfaceControl home,
+                @Nullable SurfaceControl wallpaper) {
+            mTaskId = taskId;
+            mTask = task;
+            mHome = home;
+            mWallpaper = wallpaper;
+        }
+
+        /**
+         * Tells the session which animation moves the window. It has to be the one that opens the
+         * app from its icon. Without it, the launch is not handed off.
+         */
+        @MainThread
+        public void attachAnimation(@NonNull AnimatorSet animation) {
+            if (!mTracking || mFrozen) {
+                return;
+            }
+            mAnimation = animation;
+            animation.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator a) {
+                    mAnimationEnded = true;
+                }
+            });
+        }
+
+        /** Whether the animation is playing and has not been stopped for a hand off. */
+        @MainThread
+        boolean isInFlight() {
+            return mTracking && !mFrozen && !mAnimationEnded && mAnimation != null
+                    && mAnimation.isStarted();
+        }
+
+        /** Whether the animation was stopped to hand off the window. */
+        @MainThread
+        public boolean isFrozen() {
+            return mFrozen;
+        }
+
+        /**
+         * Records where the animation put the window in its last frame. Call it for every frame,
+         * with what was given to the layer. Frames in which the window is not yet fully opaque
+         * should call {@link #invalidateFrame} instead.
+         */
+        @MainThread
+        public void recordFrame(@NonNull Matrix matrix, @NonNull Rect crop, float cornerRadius,
+                float alpha) {
+            if (mFrozen) {
+                return;
+            }
+            mLast.matrix.set(matrix);
+            mLast.crop.set(crop);
+            mLast.cornerRadius = cornerRadius;
+            mLast.alpha = alpha;
+            mLastValid = true;
+        }
+
+        /** The window is not in a place that can be handed off. */
+        @MainThread
+        public void invalidateFrame() {
+            if (!mFrozen) {
+                mLastValid = false;
+            }
+        }
+
+        private void stopTracking() {
+            mTracking = false;
+        }
+
+        /**
+         * Cancels the animation of the icon, if it plays. Its listeners do what they do when
+         * anything cancels it, and nothing is kept for a gesture.
+         */
+        @MainThread
+        private void cancelAnimation() {
+            if (mAnimation != null && !mAnimationEnded && mAnimation.isStarted()) {
+                mAnimation.cancel();
+            }
+        }
+
+        /** Runs on the main thread, in the middle of the merge of the recents transition. */
+        @MainThread
+        private void freezeOnMain() {
+            if (!mDecision.compareAndSet(UNDECIDED, FROZEN)) {
+                if (mDecision.get() == REJECTED) {
+                    // The system did not wait for this, the launch finishes without a hand off.
+                    cancelAnimation();
+                }
+                return;
+            }
+            final AnimatorSet animation = mAnimation;
+            if (!isInFlight() || !mLastValid || !mLast.isUsable() || mLast.alpha < 1f) {
+                mDecision.set(REJECTED);
+                cancelAnimation();
+                return;
+            }
+            mFrozen = true;
+            mHandedState = new HandoffWindowState(mLast);
+            mHandoffRequested = true;
+            // The animation stops where it is. Its listeners do what they did if it was cancelled
+            // by anything else. The finish of the launch follows from that or from the merge.
+            animation.cancel();
+        }
+
+        /**
+         * Wraps the callback that finishes the launch. When the window was handed off, the
+         * transaction of the finish puts it in the place of the last frame, after the system has
+         * reset it, and keeps the launcher and the wallpaper on the screen.
+         */
+        @BinderThread
+        @NonNull
+        IRemoteTransitionFinishedCallback wrapFinish(
+                @NonNull IRemoteTransitionFinishedCallback callback) {
+            return new IRemoteTransitionFinishedCallback.Stub() {
+                @Override
+                public void onTransitionFinished(WindowContainerTransaction wct,
+                        SurfaceControl.Transaction sct) throws RemoteException {
+                    SurfaceControl.Transaction transaction = sct;
+                    HandedOff handedOff = null;
+                    boolean ownTransaction = false;
+                    try {
+                        if (mHandoffRequested) {
+                            if (transaction == null) {
+                                transaction = new SurfaceControl.Transaction();
+                                ownTransaction = true;
+                            }
+                            handedOff = handOff(transaction);
+                        }
+                        // Nothing is left to hand off, if there was nothing the layers go.
+                        if (handedOff == null) {
+                            release();
+                        }
+                        LaunchHandoff.get().onLaunchFinished(Session.this, handedOff);
+                        callback.onTransitionFinished(wct, transaction);
+                    } finally {
+                        if (ownTransaction) {
+                            transaction.close();
+                        }
+                    }
+                }
+            };
+        }
+
+        /** Puts the window where it was, in {@code t}, and moves the layers to a HandedOff. */
+        @AnyThread
+        @Nullable
+        private HandedOff handOff(@NonNull SurfaceControl.Transaction t) {
+            final HandoffWindowState state = mHandedState;
+            final SurfaceControl task;
+            final SurfaceControl home;
+            final SurfaceControl wallpaper;
+            synchronized (this) {
+                task = mTask;
+                home = mHome;
+                wallpaper = mWallpaper;
+                if (state == null || task == null || !task.isValid()) {
+                    return null;
+                }
+                mTask = null;
+                mHome = null;
+                mWallpaper = null;
+            }
+            t.setMatrix(task, state.matrix, new float[9]);
+            t.setWindowCrop(task, state.crop);
+            t.setCornerRadius(task, state.cornerRadius);
+            t.setAlpha(task, state.alpha);
+            // The launch hides the launcher and the wallpaper when it finishes, but the recents
+            // transition needs them, and may not start in the same frame.
+            if (home != null && home.isValid()) {
+                t.show(home);
+            }
+            if (wallpaper != null && wallpaper.isValid()) {
+                t.show(wallpaper);
+            }
+            return new HandedOff(mTaskId, state, task, home, wallpaper);
+        }
+
+        @AnyThread
+        private void release() {
+            final SurfaceControl task;
+            final SurfaceControl home;
+            final SurfaceControl wallpaper;
+            synchronized (this) {
+                task = mTask;
+                home = mHome;
+                wallpaper = mWallpaper;
+                mTask = null;
+                mHome = null;
+                mWallpaper = null;
+            }
+            releaseAll(task, home, wallpaper);
+        }
+    }
+
+    /**
+     * A window that was handed off. Its layer holds the place of the last frame of the animation of
+     * the launch. Whoever takes it has to {@link #release} it, once the window is moved by something
+     * else, or {@link #abandon} it.
+     */
+    public static final class HandedOff {
+
+        private final int mTaskId;
+        private final HandoffWindowState mState;
+        @Nullable
+        private SurfaceControl mTask;
+        @Nullable
+        private SurfaceControl mHome;
+        @Nullable
+        private SurfaceControl mWallpaper;
+        @Nullable
+        private Object mClaimant;
+        private Runnable mTimeout;
+
+        private HandedOff(int taskId, HandoffWindowState state, SurfaceControl task,
+                @Nullable SurfaceControl home, @Nullable SurfaceControl wallpaper) {
+            mTaskId = taskId;
+            mState = state;
+            mTask = task;
+            mHome = home;
+            mWallpaper = wallpaper;
+        }
+
+        public int getTaskId() {
+            return mTaskId;
+        }
+
+        /** Where the window is. */
+        @NonNull
+        public HandoffWindowState getState() {
+            return mState;
+        }
+
+        /**
+         * Puts the layer of the task in the state that the system gave it before, so that the new
+         * layer that the gesture moves is the only one that moves the window. It has to be in the
+         * same transaction in which the gesture puts the window in the place of the state.
+         */
+        @MainThread
+        public void resetTaskLayer(@NonNull SurfaceControl.Transaction t) {
+            if (mTask == null || !mTask.isValid()) {
+                return;
+            }
+            t.setMatrix(mTask, 1, 0, 0, 1);
+            t.setPosition(mTask, 0, 0);
+            t.setCrop(mTask, null);
+            t.setWindowCrop(mTask, -1, -1);
+            t.setCornerRadius(mTask, 0);
+            t.setShadowRadius(mTask, 0);
+            t.setAlpha(mTask, 1);
+        }
+
+        /** Lets go of the layers. The gesture has taken over. */
+        @MainThread
+        public void release() {
+            releaseAll(mTask, mHome, mWallpaper);
+            mTask = null;
+            mHome = null;
+            mWallpaper = null;
+        }
+
+        /**
+         * The gesture can not take the window. Puts the task layer back to full size, then
+         * {@link #release}. The launcher and the wallpaper are not touched, whether they are shown
+         * is up to the next transition: the recents transition may already have shown them.
+         */
+        @MainThread
+        public void abandon(@NonNull String reason) {
+            Log.w(TAG, "Window is put back to full size: " + reason);
+            try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
+                resetTaskLayer(t);
+                t.apply();
+            }
+            release();
+        }
+    }
+
+    private static void releaseAll(@Nullable SurfaceControl... layers) {
+        for (SurfaceControl layer : layers) {
+            if (layer != null) {
+                layer.release();
+            }
+        }
+    }
+}

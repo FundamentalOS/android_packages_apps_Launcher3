@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2015 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -499,6 +500,21 @@ public class StateManager<S extends BaseState<S>, T extends StatefulContainer<S>
 
     public void setRestState(S restState) {
         mRestState = restState;
+    }
+
+    /**
+     * If {@code anim} is the current animation, stops tracking it as the current animation, so
+     * that changing the state does not cancel it. It plays to its end. Nothing is reset when it
+     * ends, apart from what its own listeners do.
+     *
+     * @return whether it was the current animation
+     */
+    public boolean releaseCurrentAnimation(AnimatorSet anim) {
+        if (anim == null || mConfig.currentAnimation != anim) {
+            return false;
+        }
+        clearCurrentAnimation();
+        return true;
     }
 
     /**

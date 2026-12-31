@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -105,6 +106,7 @@ import com.android.wm.shell.recents.IRecentsAnimationRunner
 import com.android.wm.shell.shared.GroupedTaskInfo
 import com.android.wm.shell.shared.IOverviewOverlayLeashInvalidationCallback
 import com.android.wm.shell.shared.IShellTransitions
+import com.android.wm.shell.shared.ShellSharedConstants
 import com.android.wm.shell.shared.bubbles.BubbleBarLocation
 import com.android.wm.shell.shared.bubbles.BubbleBarLocation.UpdateSource
 import com.android.wm.shell.shared.bubbles.logging.EntryPoint
@@ -1385,6 +1387,7 @@ constructor(
     /**
      * Starts the recents animation. The caller should manage the thread on which this is called.
      */
+    @JvmOverloads
     fun startRecentsTransition(
         intent: Intent?,
         options: ActivityOptions,
@@ -1392,6 +1395,7 @@ constructor(
         useSyntheticRecentsTransition: Boolean,
         wct: WindowContainerTransaction? = null,
         displayId: Int,
+        keepTaskTransform: Boolean = false,
     ): Boolean {
         executeWithErrorLog({ "Error starting recents via shell" }) {
             recentTasks?.startRecentsTransition(
@@ -1400,6 +1404,14 @@ constructor(
                 options.toBundle().apply {
                     if (useSyntheticRecentsTransition) {
                         putBoolean("is_synthetic_recents_transition", true)
+                    }
+                    if (keepTaskTransform) {
+                        // The window of an interrupted app launch is parked on the task layer,
+                        // Shell should not move it.
+                        putBoolean(
+                            ShellSharedConstants.KEY_EXTRA_FUNDAMENTAL_KEEP_TASK_TRANSFORM,
+                            true,
+                        )
                     }
                 },
                 wct,
