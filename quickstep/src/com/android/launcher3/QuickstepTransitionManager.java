@@ -460,6 +460,10 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
     public ActivityOptionsWrapper getActivityLaunchOptions(View v, ItemInfo itemInfo) {
         boolean fromRecents = isLaunchingFromRecents(v, null /* surfaces */,  null /* info */);
         RunnableList onEndCallback = new RunnableList();
+        if (!fromRecents && !(v instanceof LauncherAppWidgetHostView)) {
+            // A gesture that starts before the animation of this launch can still take its window
+            LaunchHandoff.get().expectIconLaunch();
+        }
 
         // Handle the case where an already visible task is launched which results in no transition
         TaskRestartedDuringLaunchListener restartedListener =
@@ -2354,10 +2358,15 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
 
         private final View mV;
         private final RunnableList mOnEndCallback;
+        // Whether the recents list was on screen when the launch was asked for. A gesture that
+        // starts right after the tap on an icon shows the list before the animation is made, and
+        // that does not make this a launch from the list.
+        private final boolean mRecentsVisibleAtLaunch;
 
         AppLaunchAnimationRunner(View v, RunnableList onEndCallback) {
             mV = v;
             mOnEndCallback = onEndCallback;
+            mRecentsVisibleAtLaunch = mLauncher.getStateManager().getState().isRecentsViewVisible;
         }
 
         @Override
@@ -2375,9 +2384,13 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             boolean launcherClosing =
                     launcherIsASurfaceWithMode(appSurfaces, AnimatedSurface.Mode.CLOSING);
             final boolean launchingFromWidget = mV instanceof LauncherAppWidgetHostView;
-            final boolean launchingFromRecents =
-                    isLaunchingFromRecents(mV, appSurfaces, null /* info */);
+            final boolean launchingFromRecents = mRecentsVisibleAtLaunch
+                    && isLaunchingFromRecents(mV, appSurfaces, null /* info */);
             final boolean skipFirstFrame;
+            if (launchingFromWidget || launchingFromRecents) {
+                // Not the animation of an icon, a gesture does not have to wait for it.
+                LaunchHandoff.get().clearExpectedIconLaunch();
+            }
             if (launchingFromWidget) {
                 composeWidgetLaunchAnimator(anim, (LauncherAppWidgetHostView) mV, appSurfaces,
                         wallpaperSurfaces, nonAppSurfaces, launcherClosing);

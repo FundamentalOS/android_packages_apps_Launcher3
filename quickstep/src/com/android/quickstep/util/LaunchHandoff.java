@@ -105,6 +105,8 @@ public final class LaunchHandoff {
      * 100 ms.
      */
     private static final long FREEZE_WAIT_MS = 150;
+    /** How long after the tap on an icon the animation of its launch is expected to start. */
+    private static final long EXPECTED_LAUNCH_MS = 500;
     /** How long a window that was handed off waits for a gesture to take it. */
     private static final long HANDED_OFF_TIMEOUT_MS = 500;
 
@@ -128,6 +130,12 @@ public final class LaunchHandoff {
     @GuardedBy("this")
     @Nullable
     private Object mClaimant;
+
+    /**
+     * When the launch of an app from its icon was asked for, as uptime, and 0 once its animation
+     * has started or is known not to come.
+     */
+    private volatile long mIconLaunchExpectedAt;
 
     // Main thread only
     private boolean mThresholdReached;
@@ -240,10 +248,7 @@ public final class LaunchHandoff {
         }
     }
 
-    /**
-     * Whether a launch is playing that would be handed off to a gesture. The launcher uses this
-     * when it asks for the recents transition.
-     */
+    /** Whether a launch is playing that would be handed off to a gesture. */
     @MainThread
     public boolean isLaunchInFlight() {
         final Session session;
@@ -251,6 +256,36 @@ public final class LaunchHandoff {
             session = mSession;
         }
         return session != null && session.isInFlight();
+    }
+
+    /**
+     * Called when the launcher starts an app from an icon. A gesture can start before the
+     * animation of that launch does, and is told with this that a launch is on its way.
+     */
+    @MainThread
+    public void expectIconLaunch() {
+        mIconLaunchExpectedAt = SystemClock.uptimeMillis();
+    }
+
+    /** The launch that was expected has started its animation, or will not be handed off. */
+    @AnyThread
+    public void clearExpectedIconLaunch() {
+        mIconLaunchExpectedAt = 0;
+    }
+
+    private boolean isIconLaunchExpected() {
+        final long at = mIconLaunchExpectedAt;
+        return at != 0 && SystemClock.uptimeMillis() - at < EXPECTED_LAUNCH_MS;
+    }
+
+    /**
+     * Whether a launch is playing that would be handed off to a gesture, or is about to. The
+     * launcher uses this when it asks for the recents transition. If the launch does not come,
+     * or can not be handed off, the gesture goes on as it always did.
+     */
+    @MainThread
+    public boolean isLaunchInFlightOrExpected() {
+        return isLaunchInFlight() || isIconLaunchExpected();
     }
 
     /**
@@ -637,6 +672,7 @@ public final class LaunchHandoff {
             if (!mTracking || mFrozen) {
                 return;
             }
+            LaunchHandoff.get().clearExpectedIconLaunch();
             mAnimation = animation;
             animation.addListener(new AnimatorListenerAdapter() {
                 @Override
@@ -765,9 +801,10 @@ public final class LaunchHandoff {
                 done.run();
                 return;
             }
-            if (!mLastValid || mLast.alpha < 1f) {
-                // The icon still fades to the window, or the first frame is still to come. The
-                // animation plays on, and what is seen stays continuous. See recordFrame().
+            if (!isInFlight() || !mLastValid || mLast.alpha < 1f) {
+                // The icon still fades to the window, or the first frame is still to come, when
+                // the gesture started before the animation. The animation plays on, and what is
+                // seen stays continuous. See recordFrame().
                 mPendingFreeze = done;
                 mPendingSince = SystemClock.uptimeMillis();
                 return;
@@ -780,7 +817,7 @@ public final class LaunchHandoff {
         @MainThread
         @Nullable
         private String whyNotHandedOff() {
-            if (!isInFlight()) {
+            if (!isInFlight() && !isStillToStart()) {
                 return "the animation of the icon does not play";
             }
             if (mFrameRefused) {
@@ -790,6 +827,20 @@ public final class LaunchHandoff {
                 return "the window is in a place that the gesture can not continue";
             }
             return null;
+        }
+
+        /**
+         * Whether the animation of the icon has not started yet, and is expected to. A gesture
+         * that starts right after the tap gets here before the animation is made.
+         */
+        @MainThread
+        private boolean isStillToStart() {
+            if (!mTracking || mFrozen || mAnimationEnded) {
+                return false;
+            }
+            return mAnimation != null
+                    ? !mAnimation.isStarted()
+                    : LaunchHandoff.get().isIconLaunchExpected();
         }
 
         /** The launch finishes without a hand off, as it did before. */

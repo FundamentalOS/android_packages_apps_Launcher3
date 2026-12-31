@@ -51,6 +51,10 @@ public class LaunchHandoffTransition extends IRemoteTransition.Stub {
     public void startAnimation(IBinder token, TransitionInfo info, SurfaceControl.Transaction t,
             IRemoteTransitionFinishedCallback finishCallback) throws RemoteException {
         final LaunchHandoff.Session session = LaunchHandoff.get().beginLaunch(mContext, info);
+        if (session == null) {
+            // This launch can not be handed off, a gesture does not have to wait for it.
+            LaunchHandoff.get().clearExpectedIconLaunch();
+        }
         mSession = session;
         mToken = token;
         mDelegate.startAnimation(token, info, t,

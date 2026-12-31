@@ -457,10 +457,10 @@ public class TaskAnimationManager implements RecentsAnimationCallbacks.RecentsAn
             });
         }
 
-        // If the app that the gesture interrupts is still opening, its window is left where it
-        // is for the gesture to take, and Shell has to know not to move it.
+        // If the app that the gesture interrupts is still opening, or is about to, its window
+        // is left where it is for the gesture to take, and Shell has to know not to move it.
         final boolean keepTaskTransform = !gestureState.useSyntheticRecentsTransition()
-                && LaunchHandoff.get().isLaunchInFlight();
+                && LaunchHandoff.get().isLaunchInFlightOrExpected();
         if (keepTaskTransform) {
             LaunchHandoff.get().claim(gestureState);
             mRecentsAnimationStartPending = getSystemUiProxy().startRecentsTransition(intent,
