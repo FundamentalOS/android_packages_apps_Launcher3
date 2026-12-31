@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2020 The Android Open Source Project
- * Copyright (C) 2026 FundamentalOS
+ * Copyright (C) 2026-2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -54,6 +54,7 @@ import com.android.launcher3.views.FloatingView;
 import com.android.launcher3.widget.LauncherAppWidgetHostView;
 import com.android.quickstep.util.ActiveGestureLog;
 import com.android.quickstep.util.FloatingIconSurface;
+import com.android.quickstep.util.LaunchHandoff;
 import com.android.quickstep.util.RectFSpringAnim;
 import com.android.quickstep.util.ScalingWorkspaceRevealAnim;
 import com.android.quickstep.util.SurfaceRectAnimation;
@@ -108,6 +109,9 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
             boolean appCanEnterPip,
             RemoteAnimationTarget runningTaskTarget,
             @Nullable TaskView targetTaskView) {
+        // If this gesture took the window of an app that was opening, the icon of the app is
+        // hidden by that. The floating icon below hides it too, and has to be last.
+        LaunchHandoff.get().onHomeAnimationStart(mGestureState);
         if (mContainer == null) {
             mStateCallback.addChangeListener(
                     STATE_LAUNCHER_PRESENT | STATE_HANDLER_INVALIDATED,

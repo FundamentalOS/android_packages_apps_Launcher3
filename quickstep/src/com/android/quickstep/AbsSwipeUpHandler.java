@@ -2676,7 +2676,8 @@ public abstract class AbsSwipeUpHandler<
 
     private void invalidateHandler() {
         runActionOnRemoteHandles(handle -> handle.getTaskViewSimulator().clearHandoff());
-        LaunchHandoff.get().abandonFor(mGestureState, "handler invalidated");
+        LaunchHandoff.get().onGestureEnded(mGestureState,
+                mGestureState.getEndTarget() == HOME);
         if (!mContainerInterface.isInLiveTileMode() || mGestureState.getEndTarget() != RECENTS) {
             mInputConsumerProxy.destroy();
             mTaskAnimationManager.setLiveTileCleanUpHandler(null);

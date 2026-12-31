@@ -154,6 +154,7 @@ import com.android.launcher3.util.AsyncAnimator;
 import com.android.launcher3.util.RunnableList;
 import com.android.launcher3.util.StableViewInfo;
 import com.android.launcher3.views.FloatingIconView;
+import com.android.launcher3.views.FloatingIconViewCompanion;
 import com.android.launcher3.widget.LauncherAppWidgetHostView;
 import com.android.quickstep.AnimatedSurfaces;
 import com.android.quickstep.HomeVisibilityState;
@@ -165,6 +166,7 @@ import com.android.quickstep.util.AlreadyStartedBackAnimState;
 import com.android.quickstep.util.AnimatorBackState;
 import com.android.quickstep.util.BackAnimState;
 import com.android.quickstep.util.CrossDisplayMoveTransition;
+import com.android.quickstep.util.LaunchBackdrop;
 import com.android.quickstep.util.LaunchHandoff;
 import com.android.quickstep.util.LaunchHandoffTransition;
 import com.android.quickstep.util.MultiValueUpdateListener;
@@ -688,6 +690,13 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                 : null;
         if (handoffSession != null) {
             handoffSession.attachAnimation(anim);
+            // The icon that opens the app is shown again by the end of its animation, and it
+            // stays hidden until the gesture is over, or the animation to home hides it itself.
+            handoffSession.addFreezeCallbacks(null, visuals -> {
+                FloatingIconViewCompanion.setPropertiesVisible(v, false);
+                visuals.setRestoreIcon(
+                        () -> FloatingIconViewCompanion.setPropertiesVisible(v, true));
+            });
         }
 
         // Note: the targetBounds are relative to the launcher
@@ -867,8 +876,18 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             });
 
             endListener = () -> {
+                // If the window is handed to a gesture, the home screen stays at the scale that
+                // it has, until the gesture sets the background state, or puts it back itself.
+                final LaunchHandoff.Visuals handingOff = LaunchHandoff.get().getHandingOffVisuals();
+                final boolean keepScale = handingOff != null;
+                if (keepScale) {
+                    handingOff.setResetScale(() -> viewsToAnimate.forEach(
+                            view -> SCALE_PROPERTY.set(view, 1f)));
+                }
                 viewsToAnimate.forEach(view -> {
-                    SCALE_PROPERTY.set(view, 1f);
+                    if (!keepScale) {
+                        SCALE_PROPERTY.set(view, 1f);
+                    }
                     view.setLayerType(View.LAYER_TYPE_NONE, null);
 
                     // Reset the cached animation.
@@ -984,6 +1003,18 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
 
         final SurfaceControl scrimLayer = addScrimLayer(surfaceApplier, openingSurfaces);
         final float scrimAlpha = getScrimAlpha();
+        if (handoffSession != null && scrimLayer != null) {
+            // A layer in the window of the launcher takes the place of the scrim, which is part of
+            // the layers of the launch, when the window is handed off.
+            handoffSession.addFreezeCallbacks(visuals -> {
+                if (isAppLaunchBlurEnabled() && scrimLayer.isValid()) {
+                    visuals.setBackdrop(LaunchBackdrop.takeOver(
+                            mLauncher.getDragLayer().getViewRootImpl(), scrimLayer,
+                            handoffSession.getScrimAlpha(), handoffSession.getBlurRadius(),
+                            scrimAlpha, mMaxBlurRadius));
+                }
+            }, null);
+        }
 
         AnimatorSet animatorSet = new AnimatorSet();
         ValueAnimator appAnimator = ValueAnimator.ofFloat(0, 1);
@@ -1224,6 +1255,9 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                     SurfaceProperties builder = transaction.forSurface(scrimLayer);
                     builder.setAlpha(mBlurScrimAlpha.value);
                     builder.setBackgroundBlurRadius((int) mBlurRadius.value);
+                    if (handoffSession != null) {
+                        handoffSession.recordScrim(mBlurScrimAlpha.value, mBlurRadius.value);
+                    }
                 }
 
                 surfaceApplier.scheduleApply(transaction);

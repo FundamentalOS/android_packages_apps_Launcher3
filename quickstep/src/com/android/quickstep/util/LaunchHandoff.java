@@ -52,9 +52,11 @@ import com.android.launcher3.R;
 import com.android.launcher3.statemanager.StateManager;
 import com.android.wm.shell.shared.TransitionUtil;
 
+import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Passes a window from the animation that opens an app to the gesture that interrupts it.
@@ -78,6 +80,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>The gesture takes it with {@link #takeFor}, and draws the first frame with it. If there is
  *       no gesture to take it, the window is put back to full size, see {@link #abandonFor}.
  * </ol>
+ *
+ * Until the gesture reaches the background state, what is behind the window is kept as it was: a
+ * {@link LaunchBackdrop} takes the place of the blurred scrim of the animation, the home screen
+ * keeps its scale, and the original icon stays hidden. {@link Visuals} holds it, one for each
+ * hand off, and every way out of a hand off ends in releasing it.
  */
 public final class LaunchHandoff {
 
@@ -112,6 +119,12 @@ public final class LaunchHandoff {
     @GuardedBy("this")
     @Nullable
     private Object mClaimant;
+
+    // Main thread only
+    private boolean mThresholdReached;
+    @Nullable
+    private Visuals mHandingOffVisuals;
+    private final ArrayList<Visuals> mActiveVisuals = new ArrayList<>();
 
     private LaunchHandoff() { }
 
@@ -232,6 +245,17 @@ public final class LaunchHandoff {
     }
 
     /**
+     * The visuals of the hand off, while the animation of the icon is being cancelled because its
+     * window is handed off, else null. The end of the animation should not put back what the
+     * gesture continues, the scale of the home screen, and gives it to these instead.
+     */
+    @MainThread
+    @Nullable
+    public Visuals getHandingOffVisuals() {
+        return mHandingOffVisuals;
+    }
+
+    /**
      * Whether a launch that can be handed off is playing and a gesture has asked for the recents
      * transition with it. Home becomes visible only after that transition starts, so for a
      * gesture this is already true then. For other ways to home, such as the home button, it is
@@ -271,6 +295,7 @@ public final class LaunchHandoff {
      */
     @MainThread
     public void claim(@NonNull Object claimant) {
+        mThresholdReached = false;
         synchronized (this) {
             mClaimant = claimant;
         }
@@ -350,6 +375,13 @@ public final class LaunchHandoff {
         if (replaced != null) {
             MAIN_EXECUTOR.execute(() -> replaced.abandon("replaced"));
         }
+        if (handedOff == null && session.mHandoffRequested) {
+            // The animation was stopped, and there is no window to hand off after all.
+            final Visuals visuals = session.mVisuals;
+            if (visuals != null) {
+                MAIN_EXECUTOR.execute(() -> visuals.release(true));
+            }
+        }
         if (handedOff != null) {
             handedOff.mTimeout = () -> abandonIfPending(handedOff, "timeout");
             MAIN_EXECUTOR.getHandler().postDelayed(handedOff.mTimeout, HANDED_OFF_TIMEOUT_MS);
@@ -383,7 +415,64 @@ public final class LaunchHandoff {
             handedOff.abandon("other task");
             return null;
         }
+        final Visuals visuals = handedOff.mVisuals;
+        if (visuals != null) {
+            visuals.mOwner = handedOff.mClaimant;
+            visuals.mTaken = true;
+            if (mThresholdReached) {
+                // The gesture is further than the first frame already.
+                visuals.releaseAtThreshold();
+            }
+        }
         return handedOff;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // What is behind the window
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Called when a gesture sets the background state. Its depth and blur are what the wallpaper
+     * has from here, and the page of the home screen is not visible, so what was kept for a window
+     * that was handed to a gesture is let go. A gesture that sets it before it has the window lets
+     * the window's visuals go when it takes it.
+     */
+    @MainThread
+    public void onBackgroundStateReached() {
+        mThresholdReached = true;
+        for (Visuals visuals : new ArrayList<>(mActiveVisuals)) {
+            if (visuals.mTaken) {
+                visuals.releaseAtThreshold();
+            }
+        }
+    }
+
+    /**
+     * Called when the gesture goes home without setting the background state first. The animation
+     * to home hides the original icon itself, so what was kept has to go before it is made.
+     */
+    @MainThread
+    public void onHomeAnimationStart(@NonNull Object gesture) {
+        for (Visuals visuals : new ArrayList<>(mActiveVisuals)) {
+            if (visuals.mTaken && visuals.mOwner == gesture) {
+                visuals.releaseAtThreshold();
+            }
+        }
+    }
+
+    /**
+     * Called when a gesture is over. If it took the window, what was kept behind it is let go. The
+     * scale of the home screen is put back if the background state was not set, and the gesture
+     * does not go home, where the animation that reveals the home screen writes the scale.
+     */
+    @MainThread
+    public void onGestureEnded(@NonNull Object gesture, boolean toHome) {
+        abandonFor(gesture, "gesture ended");
+        for (Visuals visuals : new ArrayList<>(mActiveVisuals)) {
+            if (visuals.mOwner == gesture) {
+                visuals.release(!mThresholdReached && !toHome);
+            }
+        }
     }
 
     /**
@@ -432,6 +521,11 @@ public final class LaunchHandoff {
         if (session != null) {
             session.stopTracking();
         }
+        // The views are gone with the launcher, there is nothing to show or scale.
+        for (Visuals visuals : new ArrayList<>(mActiveVisuals)) {
+            visuals.dropWithoutViews();
+        }
+        mThresholdReached = false;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -461,6 +555,12 @@ public final class LaunchHandoff {
         @Nullable
         private AnimatorSet mAnimation;
         private boolean mAnimationEnded;
+        private float mScrimAlpha;
+        private float mBlurRadius;
+        private final ArrayList<Consumer<Visuals>> mBeforeCancel = new ArrayList<>();
+        private final ArrayList<Consumer<Visuals>> mAfterCancel = new ArrayList<>();
+        // What is kept behind the window, null if it is not kept
+        private volatile Visuals mVisuals;
         private boolean mFrozen;
         // Also read on binder threads
         private volatile boolean mTracking = true;
@@ -524,6 +624,40 @@ public final class LaunchHandoff {
             mLastValid = true;
         }
 
+        /** Records what the animation wrote to the scrim behind the window in the last frame. */
+        @MainThread
+        public void recordScrim(float alpha, float blurRadius) {
+            mScrimAlpha = alpha;
+            mBlurRadius = blurRadius;
+        }
+
+        @MainThread
+        public float getScrimAlpha() {
+            return mScrimAlpha;
+        }
+
+        @MainThread
+        public float getBlurRadius() {
+            return mBlurRadius;
+        }
+
+        /**
+         * Adds what runs on the main thread when the animation is stopped for a hand off, before
+         * and after it is cancelled, with the visuals to keep what is behind the window in. When
+         * it runs after, the listeners of the animation have run. They are not called if the
+         * gesture is already past the background state, as nothing is kept then.
+         */
+        @MainThread
+        public void addFreezeCallbacks(@Nullable Consumer<Visuals> beforeCancel,
+                @Nullable Consumer<Visuals> afterCancel) {
+            if (beforeCancel != null) {
+                mBeforeCancel.add(beforeCancel);
+            }
+            if (afterCancel != null) {
+                mAfterCancel.add(afterCancel);
+            }
+        }
+
         /** The window is not in a place that can be handed off. */
         @MainThread
         public void invalidateFrame() {
@@ -566,9 +700,30 @@ public final class LaunchHandoff {
             mFrozen = true;
             mHandedState = new HandoffWindowState(mLast);
             mHandoffRequested = true;
+            final LaunchHandoff handoff = LaunchHandoff.get();
+            // A gesture that has set the background state has nothing to continue.
+            final Visuals visuals = handoff.mThresholdReached ? null : new Visuals();
+            mVisuals = visuals;
+            if (visuals != null) {
+                handoff.mActiveVisuals.add(visuals);
+                for (Consumer<Visuals> callback : mBeforeCancel) {
+                    callback.accept(visuals);
+                }
+            }
             // The animation stops where it is. Its listeners do what they did if it was cancelled
-            // by anything else. The finish of the launch follows from that or from the merge.
-            animation.cancel();
+            // by anything else, except for what puts the home screen back, see getHandingOffVisuals().
+            // The finish of the launch follows from that or from the merge.
+            handoff.mHandingOffVisuals = visuals;
+            try {
+                animation.cancel();
+            } finally {
+                handoff.mHandingOffVisuals = null;
+            }
+            if (visuals != null) {
+                for (Consumer<Visuals> callback : mAfterCancel) {
+                    callback.accept(visuals);
+                }
+            }
         }
 
         /**
@@ -641,7 +796,7 @@ public final class LaunchHandoff {
             if (wallpaper != null && wallpaper.isValid()) {
                 t.show(wallpaper);
             }
-            return new HandedOff(mTaskId, state, task, home, wallpaper);
+            return new HandedOff(mTaskId, state, task, home, wallpaper, mVisuals);
         }
 
         @AnyThread
@@ -679,9 +834,13 @@ public final class LaunchHandoff {
         @Nullable
         private Object mClaimant;
         private Runnable mTimeout;
+        @Nullable
+        private final Visuals mVisuals;
 
         private HandedOff(int taskId, HandoffWindowState state, SurfaceControl task,
-                @Nullable SurfaceControl home, @Nullable SurfaceControl wallpaper) {
+                @Nullable SurfaceControl home, @Nullable SurfaceControl wallpaper,
+                @Nullable Visuals visuals) {
+            mVisuals = visuals;
             mTaskId = taskId;
             mState = state;
             mTask = task;
@@ -735,11 +894,109 @@ public final class LaunchHandoff {
         @MainThread
         public void abandon(@NonNull String reason) {
             Log.w(TAG, "Window is put back to full size: " + reason);
+            if (mVisuals != null) {
+                mVisuals.release(true);
+            }
             try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
                 resetTaskLayer(t);
                 t.apply();
             }
             release();
+        }
+    }
+
+    /**
+     * What is kept behind a window that was handed off, until the gesture sets the background
+     * state: the layer that replaces the scrim of the animation, the hidden original icon, and the
+     * scale of the home screen. There is one for every hand off, and releasing it only touches
+     * what it holds. Releasing is done once, later calls do nothing.
+     */
+    public static final class Visuals {
+        @Nullable
+        private LaunchBackdrop mBackdrop;
+        @Nullable
+        private Runnable mRestoreIcon;
+        @Nullable
+        private Runnable mResetScale;
+        // The gesture that took the window, and whether it has
+        @Nullable
+        private Object mOwner;
+        private boolean mTaken;
+        private boolean mReleased;
+
+        /** Sets the layer that replaces the scrim. It is removed with the rest. */
+        @MainThread
+        public void setBackdrop(@Nullable LaunchBackdrop backdrop) {
+            if (mReleased && backdrop != null) {
+                backdrop.remove();
+                return;
+            }
+            mBackdrop = backdrop;
+        }
+
+        /** Sets what shows the original icon again. The icon has been hidden by the caller. */
+        @MainThread
+        public void setRestoreIcon(@NonNull Runnable restoreIcon) {
+            mRestoreIcon = restoreIcon;
+        }
+
+        /** Sets what puts the scale of the home screen back to 1. */
+        @MainThread
+        public void setResetScale(@NonNull Runnable resetScale) {
+            mResetScale = resetScale;
+        }
+
+        /**
+         * The gesture is at the background state, or goes home. The backdrop fades out, the icon is
+         * shown again, which is not seen as the page is not visible, and the scale is left to the
+         * state.
+         */
+        @MainThread
+        void releaseAtThreshold() {
+            if (mReleased) {
+                return;
+            }
+            if (mBackdrop != null) {
+                mBackdrop.fadeOutAndRemove();
+                mBackdrop = null;
+            }
+            mResetScale = null;
+            release(false);
+        }
+
+        /**
+         * Removes the backdrop, shows the icon again, and puts the scale back if {@code
+         * resetScale}.
+         */
+        @MainThread
+        public void release(boolean resetScale) {
+            if (mReleased) {
+                return;
+            }
+            mReleased = true;
+            LaunchHandoff.get().mActiveVisuals.remove(this);
+            final Runnable restoreIcon = mRestoreIcon;
+            final Runnable resetScaleRunnable = mResetScale;
+            if (mBackdrop != null) {
+                mBackdrop.remove();
+            }
+            mBackdrop = null;
+            mRestoreIcon = null;
+            mResetScale = null;
+            if (restoreIcon != null) {
+                restoreIcon.run();
+            }
+            if (resetScale && resetScaleRunnable != null) {
+                resetScaleRunnable.run();
+            }
+        }
+
+        /** The launcher is gone with its views, only the layer has to go. */
+        @MainThread
+        private void dropWithoutViews() {
+            mRestoreIcon = null;
+            mResetScale = null;
+            release(false);
         }
     }
 
