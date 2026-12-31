@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2020 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +19,7 @@ package com.android.quickstep.util;
 import static android.app.WindowConfiguration.ACTIVITY_TYPE_HOME;
 import static android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN;
 
+import static com.android.app.animation.Interpolators.ACCELERATE_DECELERATE;
 import static com.android.launcher3.states.RotationHelper.deltaRotation;
 import static com.android.launcher3.touch.PagedOrientationHandler.MATRIX_POST_TRANSLATE;
 import static com.android.quickstep.util.RecentsOrientedState.postDisplayRotation;
@@ -28,7 +30,10 @@ import static com.android.wm.shell.shared.split.SplitScreenConstants.SPLIT_POSIT
 import static com.android.wm.shell.shared.split.SplitScreenConstants.SPLIT_POSITION_TOP_OR_LEFT;
 import static com.android.wm.shell.shared.split.SplitScreenConstants.SPLIT_POSITION_UNDEFINED;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.TimeInterpolator;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.Matrix;
@@ -68,6 +73,9 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
 
     private static final String TAG = "TaskViewSimulator";
     private static final boolean DEBUG = false;
+
+    /** How long it takes to go from the state of a hand off to the state of the gesture. */
+    private static final long HANDOFF_BLEND_DURATION_MS = 180;
 
     private final Rect mTmpCropRect = new Rect();
     private final RectF mTempRectF = new RectF();
@@ -131,6 +139,24 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
     private Matrix mTaskRectTransform = null;
     @Nullable
     private Matrix mTaskRectTransformInverse = null;
+
+    // Hand off: the window can start from another state than the gesture would give it, and move
+    // to the state of the gesture while mHandoffBlend goes from 1 to 0. See setHandoffState().
+    @Nullable
+    private HandoffWindowState mHandoffState = null;
+    private float mHandoffBlend = 0;
+    @Nullable
+    private ValueAnimator mHandoffAnimator = null;
+    // Whether the last apply() mixed in the state of the hand off, and what it came to.
+    private boolean mHandoffApplied = false;
+    private final RectF mHandoffCrop = new RectF();
+    private float mHandoffCornerRadius;
+    private final float[] mHandoffValues = new float[9];
+    private final float[] mHandoffValuesOther = new float[9];
+    private final Matrix mHandoffInverse = new Matrix();
+    private final RectF mHandoffGestureRect = new RectF();
+    private final RectF mHandoffStateRect = new RectF();
+    private final RectF mHandoffRect = new RectF();
 
     public TaskViewSimulator(Context context, BaseContainerInterface sizeStrategy,
             boolean isDesktop, int desktopTaskIndex) {
@@ -361,6 +387,10 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
      * Returns the current clipped/visible window bounds in the window coordinate space
      */
     public RectF getCurrentCropRect() {
+        if (mHandoffApplied) {
+            mTempRectF.set(mHandoffCrop);
+            return mTempRectF;
+        }
         // Crop rect is the inverse of thumbnail matrix
         mTempRectF.set(0, 0, mTaskRect.width(), mTaskRect.height());
         mInversePositionMatrix.mapRect(mTempRectF);
@@ -440,6 +470,149 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
                         mOrientationState.getRecentsActivityRotation(),
                         mOrientationState.getDisplayRotation()),
                 mDp.getDeviceProperties().getWidthPx(), mDp.getDeviceProperties().getHeightPx(), matrix);
+    }
+
+    /**
+     * Makes the window start from {@code state} instead of the place the gesture gives it, and
+     * move to the place of the gesture while {@link #setHandoffBlend} goes from 1 to 0. The state
+     * is copied. It has to be {@link HandoffWindowState#isUsable() usable}, else it is ignored.
+     * Nothing changes until the blend is above 0, so call {@link #setHandoffBlend} or
+     * {@link #startHandoffBlend} to use it.
+     */
+    public void setHandoffState(@Nullable HandoffWindowState state) {
+        cancelHandoffAnimator();
+        if (state == null || !state.isUsable()) {
+            mHandoffState = null;
+            mHandoffBlend = 0;
+            mHandoffApplied = false;
+            return;
+        }
+        mHandoffState = new HandoffWindowState(state);
+    }
+
+    /**
+     * Sets how much of the state given to {@link #setHandoffState} is mixed in, from 0, none, to
+     * 1, all of it. At 0 the state is dropped. The change shows in the next {@link #apply}.
+     */
+    public void setHandoffBlend(float blend) {
+        mHandoffBlend = Utilities.boundToRange(blend, 0, 1);
+        if (mHandoffBlend == 0) {
+            clearHandoff();
+        }
+    }
+
+    /**
+     * Moves the blend from 1 to 0 in a short time, and calls {@code onUpdate} after each step, so
+     * that the caller can apply the transform again. Does nothing without a state.
+     */
+    public void startHandoffBlend(@NonNull Runnable onUpdate) {
+        if (mHandoffState == null) {
+            return;
+        }
+        cancelHandoffAnimator();
+        mHandoffBlend = 1;
+        final ValueAnimator animator = ValueAnimator.ofFloat(1, 0);
+        animator.setDuration(HANDOFF_BLEND_DURATION_MS);
+        animator.setInterpolator(ACCELERATE_DECELERATE);
+        animator.addUpdateListener(a -> {
+            if (mHandoffAnimator != animator) {
+                return;
+            }
+            setHandoffBlend((Float) a.getAnimatedValue());
+            onUpdate.run();
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator a) {
+                if (mHandoffAnimator == animator) {
+                    mHandoffAnimator = null;
+                }
+            }
+        });
+        mHandoffAnimator = animator;
+        animator.start();
+    }
+
+    /** Whether the window still starts from the state of a hand off. */
+    public boolean hasHandoff() {
+        return mHandoffState != null && mHandoffBlend > 0;
+    }
+
+    /**
+     * Drops the state of a hand off and stops moving the blend. What the readers return is the
+     * state of the gesture again, so call this after reading where the window is.
+     */
+    public void clearHandoff() {
+        cancelHandoffAnimator();
+        mHandoffState = null;
+        mHandoffBlend = 0;
+        mHandoffApplied = false;
+    }
+
+    private void cancelHandoffAnimator() {
+        if (mHandoffAnimator != null) {
+            final ValueAnimator animator = mHandoffAnimator;
+            mHandoffAnimator = null;
+            animator.cancel();
+        }
+    }
+
+    /**
+     * Mixes the state of the hand off into the matrix, crop and corner radius that the gesture
+     * has just set. The visible part of the window is mixed on the screen. The window itself scales
+     * the same way in both directions, so it is not stretched when the parts differ in shape.
+     */
+    private void applyHandoffBlend() {
+        mHandoffApplied = false;
+        final HandoffWindowState state = mHandoffState;
+        if (state == null || mHandoffBlend <= 0) {
+            return;
+        }
+        final float k = mHandoffBlend;
+        mMatrix.getValues(mHandoffValues);
+        if (Math.abs(mHandoffValues[Matrix.MSKEW_X]) > 1e-4f
+                || Math.abs(mHandoffValues[Matrix.MSKEW_Y]) > 1e-4f) {
+            // The gesture rotates the window, there is no straight line to the state.
+            return;
+        }
+
+        // Where the visible part and its corners are on the screen, for the gesture
+        final float gestureRadius = getCornerRadiusForValue(
+                mCurrentFullscreenParams.getCurrentCornerRadius());
+        final RectF gestureRect = mHandoffGestureRect;
+        gestureRect.set(mTmpCropRect);
+        mMatrix.mapRect(gestureRect);
+        final float gestureScreenRadius = mMatrix.mapRadius(gestureRadius);
+        // ... and for the state
+        final RectF stateRect = mHandoffStateRect;
+        stateRect.set(state.crop);
+        state.matrix.mapRect(stateRect);
+        final float stateScreenRadius = state.matrix.mapRadius(state.cornerRadius);
+
+        // The matrix moves between the two, the screen rect and radius follow it
+        state.matrix.getValues(mHandoffValuesOther);
+        for (int i = 0; i < 9; i++) {
+            mHandoffValues[i] += (mHandoffValuesOther[i] - mHandoffValues[i]) * k;
+        }
+        mMatrix.setValues(mHandoffValues);
+        if (!mMatrix.invert(mHandoffInverse)) {
+            return;
+        }
+        final RectF rect = mHandoffRect;
+        rect.set(
+                gestureRect.left + (stateRect.left - gestureRect.left) * k,
+                gestureRect.top + (stateRect.top - gestureRect.top) * k,
+                gestureRect.right + (stateRect.right - gestureRect.right) * k,
+                gestureRect.bottom + (stateRect.bottom - gestureRect.bottom) * k);
+        mHandoffInverse.mapRect(rect);
+        mHandoffCrop.set(rect);
+        rect.roundOut(mTmpCropRect);
+
+        final float screenRadius =
+                gestureScreenRadius + (stateScreenRadius - gestureScreenRadius) * k;
+        final float scale = mMatrix.mapRadius(1f);
+        mHandoffCornerRadius = scale > 0 ? screenRadius / scale : 0;
+        mHandoffApplied = true;
     }
 
     /**
@@ -534,6 +707,7 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
             mInversePositionMatrix.mapRect(mTempRectF);
             mTempRectF.roundOut(mTmpCropRect);
         }
+        applyHandoffBlend();
 
         params.setProgress(1f - fullScreenProgress);
         params.applySurfaceParams(surfaceTransaction == null
@@ -564,6 +738,10 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
     public void onBuildTargetParams(
             SurfaceProperties builder, RemoteAnimationTarget app, TransformParams params) {
         builder.setMatrix(mMatrix).setWindowCrop(mTmpCropRect);
+        if (mHandoffApplied && mHandoffState != null) {
+            builder.setAlpha(params.getTargetAlpha()
+                    + (mHandoffState.alpha - params.getTargetAlpha()) * mHandoffBlend);
+        }
 
         float windowRadius = getCurrentCornerRadius();
         if (splitTighterInnerCornerRadius() && mSplitBounds != null) {
@@ -611,6 +789,9 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
      * TaskView
      */
     public float getCurrentCornerRadius() {
+        if (mHandoffApplied) {
+            return mHandoffCornerRadius;
+        }
         return getCornerRadiusForValue(mCurrentFullscreenParams.getCurrentCornerRadius());
     }
 

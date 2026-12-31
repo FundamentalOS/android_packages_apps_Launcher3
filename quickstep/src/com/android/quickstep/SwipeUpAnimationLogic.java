@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2020 The Android Open Source Project
- * Copyright (C) 2026 FundamentalOS
+ * Copyright (C) 2026-2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -372,6 +372,9 @@ public abstract class SwipeUpAnimationLogic implements
                     remoteHandle.getTaskViewSimulator(),
                     startRects[i],
                     homeToWindowPositionMap[i]);
+            // The animation to home has read where the window is and moves it from here on. What
+            // a hand off asked for has been used up.
+            remoteHandle.getTaskViewSimulator().clearHandoff();
         }
         return out;
     }
