@@ -281,6 +281,10 @@ public abstract class SwipeUpAnimationLogic implements
             return false;
         }
 
+        /** Adds what moves together with the window. */
+        protected void addSurfaceFollowers(SurfaceRectAnimation animation,
+                WindowAnimation.Follower window) { }
+
         /**
          * Sets a {@link com.android.launcher3.views.ClipIconView.TaskViewArtist} that should be
          * used draw a {@link TaskView} during this home animation.
@@ -509,6 +513,7 @@ public abstract class SwipeUpAnimationLogic implements
                     && SurfaceRectAnimation.isEnabled(mContext)) {
                 mSurfaceAnimation = new SurfaceRectAnimation(anim);
                 mWindowFollower = createWindowFollower();
+                factory.addSurfaceFollowers(mSurfaceAnimation, mWindowFollower);
             } else {
                 mSurfaceAnimation = null;
                 mWindowFollower = null;

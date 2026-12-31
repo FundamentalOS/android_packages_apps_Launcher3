@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2024 The Android Open Source Project
+ * Copyright (C) 2026 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -343,7 +344,8 @@ class ScalingWorkspaceRevealAnim(
 
         // Schedule the initial setup of the blur layer.
         val setupTransaction = SurfaceTransaction()
-        setupTransaction.forSurface(blurLayer).setAlpha(0f).setShow()
+        // Above the icon of a closing window, which can have a layer too.
+        setupTransaction.forSurface(blurLayer).setAlpha(0f).setLayer(1).setShow()
         surfaceTransactionApplier.scheduleApply(setupTransaction)
 
         this.blurLayer = blurLayer

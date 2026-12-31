@@ -17,6 +17,7 @@ package com.android.quickstep.util;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.gui.IWindowAnimationListener;
 import android.gui.WindowAnimation;
@@ -28,11 +29,14 @@ import android.view.SurfaceControl.Transaction;
 
 import androidx.annotation.BinderThread;
 import androidx.annotation.NonNull;
+import androidx.annotation.UiThread;
 
 import com.android.launcher3.R;
+import com.android.launcher3.util.Executors;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Lets SurfaceFlinger move layers along the path of a {@link RectFSpringAnim}, so that they move
@@ -53,7 +57,10 @@ public class SurfaceRectAnimation {
     private final IBinder mToken = new Binder();
     private final List<SurfaceControl> mLayers = new ArrayList<>();
     private final List<WindowAnimation.Follower> mFollowers = new ArrayList<>();
+    private final List<Consumer<Transaction>> mEndActions = new ArrayList<>();
+    private final List<Runnable> mRejectedActions = new ArrayList<>();
 
+    private final Rect mTargetInsets = new Rect();
     private final RectF mTarget = new RectF();
     private final RectF mSentTarget = new RectF();
 
@@ -88,6 +95,21 @@ public class SurfaceRectAnimation {
         mFollowers.add(follower);
     }
 
+    /** Lets the layers end inside of the target of the {@link RectFSpringAnim}. */
+    public void setTargetInsets(@NonNull Rect insets) {
+        mTargetInsets.set(insets);
+    }
+
+    /** Adds something to do in the transaction that ends the animation. */
+    public void addEndAction(@NonNull Consumer<Transaction> action) {
+        mEndActions.add(action);
+    }
+
+    /** Adds something to do if SurfaceFlinger does not run the animation. */
+    public void addRejectedAction(@NonNull Runnable action) {
+        mRejectedActions.add(action);
+    }
+
     /**
      * Has to be called in every frame of the {@link RectFSpringAnim}, with the transaction that is
      * applied together with what the launcher draws in this frame.
@@ -97,6 +119,10 @@ public class SurfaceRectAnimation {
             return;
         }
         mTarget.set(mAnim.getTargetRect());
+        mTarget.left += mTargetInsets.left;
+        mTarget.top += mTargetInsets.top;
+        mTarget.right -= mTargetInsets.right;
+        mTarget.bottom -= mTargetInsets.bottom;
 
         if (!mIsStarted) {
             mIsStarted = true;
@@ -125,6 +151,9 @@ public class SurfaceRectAnimation {
         if (mIsStarted) {
             transaction.cancelWindowAnimation(mToken);
         }
+        mEndActions.forEach(action -> action.accept(transaction));
+        mEndActions.clear();
+        mRejectedActions.clear();
     }
 
     private class Listener extends IWindowAnimationListener.Stub {
@@ -132,8 +161,15 @@ public class SurfaceRectAnimation {
         @Override
         public void onWindowAnimationEnd(int reason, WindowAnimation.State state) {
             if (reason == EndReason.REJECTED) {
-                Log.w(TAG, "SurfaceFlinger does not run the animation");
+                Executors.MAIN_EXECUTOR.execute(SurfaceRectAnimation.this::onRejected);
             }
         }
+    }
+
+    @UiThread
+    private void onRejected() {
+        Log.w(TAG, "SurfaceFlinger does not run the animation");
+        mRejectedActions.forEach(Runnable::run);
+        mRejectedActions.clear();
     }
 }

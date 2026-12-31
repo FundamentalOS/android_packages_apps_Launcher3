@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
+ * Copyright (C) 2026 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +19,7 @@ package com.android.launcher3.views;
 import static android.view.Gravity.LEFT;
 
 import static com.android.app.animation.Interpolators.LINEAR;
+import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_APPLICATION;
 import static com.android.launcher3.Utilities.mapToRange;
 import static com.android.launcher3.graphics.PreloadIconDelegate.newPendingIcon;
 import static com.android.launcher3.icons.BitmapInfo.FLAG_CUSTOM_SHAPE;
@@ -26,12 +28,14 @@ import static com.android.launcher3.views.FloatingIconViewCompanion.setPropertie
 
 import android.animation.Animator;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.CancellationSignal;
+import android.os.Process;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.View;
@@ -54,6 +58,8 @@ import com.android.launcher3.dragndrop.DragLayer;
 import com.android.launcher3.folder.FolderIcon;
 import com.android.launcher3.graphics.IconLoader;
 import com.android.launcher3.graphics.PreloadIconDelegate;
+import com.android.launcher3.graphics.ShapeDelegate;
+import com.android.launcher3.graphics.ThemeManager;
 import com.android.launcher3.icons.FastBitmapDrawable;
 import com.android.launcher3.icons.IconNormalizer;
 import com.android.launcher3.model.data.ItemInfo;
@@ -62,6 +68,7 @@ import com.android.launcher3.popup.SystemShortcut;
 import com.android.launcher3.shortcuts.DeepShortcutView;
 import com.android.launcher3.util.AsyncView;
 
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -111,6 +118,8 @@ public class FloatingIconView extends FrameLayout implements
     private Runnable mFastFinishRunnable;
 
     private float mIconOffsetY;
+
+    private boolean mIsDrawnInSurface;
 
     public FloatingIconView(Context context) {
         this(context, null);
@@ -170,7 +179,13 @@ public class FloatingIconView extends FrameLayout implements
         // FIV hasn't fully laid out. During those frames, hide this FIV and continue drawing the
         // TaskView directly while transforming it in the place of this FIV. However, if we fade
         // the TaskView at all, we need to display this FIV regardless.
-        setAlpha(isLaidOut() || taskViewDrawAlpha < 255 ? alpha : 0f);
+        if (mIsDrawnInSurface) {
+            // Only the original icon is left in this view. Its shadow appears around the surface
+            // while the shape of the icon does, so that nothing changes when the surface goes away.
+            setAlpha(Utilities.mapBoundToRange(progress, shapeProgressStart, 1f, 0f, 1f, LINEAR));
+        } else {
+            setAlpha(isLaidOut() || taskViewDrawAlpha < 255 ? alpha : 0f);
+        }
         mClipIconView.update(rect, progress, shapeProgressStart, cornerRadius, isOpening, this,
                 mLauncher.getDeviceProfile(), taskViewDrawAlpha);
 
@@ -180,6 +195,109 @@ public class FloatingIconView extends FrameLayout implements
             mFadeOutView.postCallback((view) -> {
                 view.setAlpha(1 - Math.min(1f, mapToRange(progress, 0, 0.15f, 0, 1, LINEAR)));
             });
+        }
+    }
+
+    /**
+     * Returns whether {@link #loadTallIcon} can be expected to load a picture. This is known before
+     * the icon is loaded, so that an animation can depend on it.
+     */
+    @UiThread
+    public boolean hasTallIcon() {
+        if (getIconRadiusRatio() < 0f
+                || !(mIconLoadResult.itemInfo instanceof ItemInfoWithIcon info)) {
+            return false;
+        }
+        final Drawable icon = ((BubbleTextView) mOriginalIcon).getIcon();
+        return info.itemType == ITEM_TYPE_APPLICATION
+                && !info.isDisabled()
+                // The progress bar of an installation is in the original icon.
+                && !(icon instanceof FastBitmapDrawable fbd
+                        && fbd.getDelegate() instanceof PreloadIconDelegate)
+                && Process.myUserHandle().equals(info.user)
+                && info.bitmap.getBadgeDrawable(getContext(), mIconLoadResult.isThemed) == null;
+    }
+
+    /**
+     * Returns the corner radius of the icon at the end of the animation, as a share of half its
+     * width, or a negative number if it is not a square with round corners.
+     */
+    public float getIconRadiusRatio() {
+        if (mIconLoadResult == null || !(mOriginalIcon instanceof BubbleTextView)) {
+            return -1f;
+        }
+        final ShapeDelegate shape = mIconLoadResult.usingCustomShape
+                ? ThemeManager.INSTANCE.get(getContext()).getIconShape()
+                : ThemeManager.DEFAULT_SHAPE_DELEGATE;
+        return shape instanceof ShapeDelegate.RoundedSquare square ? square.getRadiusRatio() : -1f;
+    }
+
+    /** Returns the space around the visible icon at the end of the animation. */
+    public Rect getIconInsets() {
+        final ViewGroup.LayoutParams lp = mBtvDrawable.getLayoutParams();
+        final Rect visible = TallIcon.getVisibleBounds(lp.width, lp.height);
+        return new Rect(visible.left, visible.top, lp.width - visible.right,
+                lp.height - visible.bottom);
+    }
+
+    /**
+     * Loads a picture that can show the icon in a layer instead of this view. The callback is not
+     * called if there can be none, or if this view is recycled before.
+     */
+    @UiThread
+    public void loadTallIcon(Consumer<Bitmap> callback) {
+        final IconLoadResult result = mIconLoadResult;
+        final ViewGroup.LayoutParams lp = mBtvDrawable.getLayoutParams();
+        final int width = lp.width;
+        final int height = lp.height;
+        final int blurMargin =
+                getResources().getDimensionPixelSize(R.dimen.blur_size_medium_outline) / 2;
+        final float aspectRatio =
+                mLauncher.getDeviceProfile().getDeviceProperties().getAspectRatio();
+        final Runnable draw = () -> {
+            // A badge is outside of the shape, which would cut it off. An icon without one has a
+            // transparent badge.
+            if (!(result.drawable instanceof AdaptiveIconDrawable original)
+                    || (result.badge != null && result.badge.getAlpha() != 0)) {
+                Log.d(TAG, "The icon can not be shown in a layer");
+                return;
+            }
+            // This view draws the other one on the main thread. Layers that can not be copied are
+            // in both.
+            final Drawable icon = result.drawable.getConstantState().newDrawable();
+            if (!(icon instanceof AdaptiveIconDrawable adaptiveIcon)
+                    || isSame(adaptiveIcon.getBackground(), original.getBackground())
+                    || isSame(adaptiveIcon.getForeground(), original.getForeground())) {
+                Log.d(TAG, "The layers of the icon can not be copied");
+                return;
+            }
+            final Bitmap bitmap = TallIcon.draw(adaptiveIcon, width, height,
+                    result.iconOffset - blurMargin, aspectRatio);
+            mLauncher.getMainExecutor().execute(() -> {
+                if (mIconLoadResult == result) {
+                    callback.accept(bitmap);
+                }
+            });
+        };
+        synchronized (result) {
+            if (result.isIconLoaded) {
+                MODEL_EXECUTOR.getHandler().postAtFrontOfQueue(draw);
+            } else {
+                result.onIconLoadedInBackground = draw;
+            }
+        }
+    }
+
+    private static boolean isSame(@Nullable Drawable a, @Nullable Drawable b) {
+        return a != null && a == b;
+    }
+
+    /** Sets whether a surface above this view shows the icon until the end of the animation. */
+    public void setDrawnInSurface(boolean isDrawnInSurface) {
+        mIsDrawnInSurface = isDrawnInSurface;
+        mClipIconView.setVisibility(isDrawnInSurface ? INVISIBLE : VISIBLE);
+        if (isDrawnInSurface) {
+            setAlpha(0f);
         }
     }
 
@@ -602,6 +720,14 @@ public class FloatingIconView extends FrameLayout implements
                 return;
             }
             getIconResult(l, v, info, position, btvIcon, result);
+            final Runnable onIconLoaded;
+            synchronized (result) {
+                onIconLoaded = result.onIconLoadedInBackground;
+                result.onIconLoadedInBackground = null;
+            }
+            if (onIconLoaded != null) {
+                onIconLoaded.run();
+            }
         });
 
         sIconLoadResult = result;
@@ -744,6 +870,7 @@ public class FloatingIconView extends FrameLayout implements
         mBtvDrawable.setBackground(null);
         mFastFinishRunnable = null;
         mIconOffsetY = 0;
+        setDrawnInSurface(false);
         mMatchVisibilityView = null;
         mFadeOutView = null;
     }
@@ -757,6 +884,7 @@ public class FloatingIconView extends FrameLayout implements
         Drawable badge;
         int iconOffset;
         Runnable onIconLoaded;
+        Runnable onIconLoadedInBackground;
         boolean isIconLoaded;
 
         IconLoadResult(ItemInfo itemInfo, boolean isThemed, boolean usingCustomShape) {

@@ -26,6 +26,8 @@ import com.android.app.animation.Interpolators
 import com.android.launcher3.Utilities
 import com.android.launcher3.anim.AnimatorListeners
 import com.android.launcher3.views.ActivityContext
+import com.android.launcher3.views.FloatingIconView
+import com.android.quickstep.util.FloatingIconSurface
 import com.android.quickstep.util.RectFSpringAnim
 import com.android.quickstep.util.RectFSpringAnim.OnUpdateListener
 import com.android.quickstep.util.SurfaceRectAnimation
@@ -95,15 +97,17 @@ constructor(
     }
 
     /**
-     * Lets SurfaceFlinger move the window, if it can do what this runner does. It can not if
-     * [setWindowCornerRadius] is used.
+     * Lets SurfaceFlinger move the window, and [floatingIcon] with it, if it can do what this
+     * runner does. It can not if [setWindowCornerRadius] is used.
      */
-    fun animateInSurfaceFlinger(anim: RectFSpringAnim) {
+    fun animateInSurfaceFlinger(anim: RectFSpringAnim, floatingIcon: FloatingIconView?) {
         val properties = activityContext.deviceProfile.deviceProperties
         val closingTargets =
             appTargets?.filter { it.mode == RemoteAnimationTarget.MODE_CLOSING }.orEmpty()
         if (
             properties.isLandscape ||
+                // An icon that the view draws would lag behind the window.
+                floatingIcon?.hasTallIcon() == false ||
                 closingTargets.isEmpty() ||
                 closingTargets.any { it.windowConfiguration.rotation != properties.rotationHint } ||
                 !SurfaceRectAnimation.isEnabled(activityContext.asContext())
@@ -123,6 +127,7 @@ constructor(
                 endRadius = this@SpringAnimRunner.endRadius
             }
         val animation = SurfaceRectAnimation(anim)
+        floatingIcon?.let { FloatingIconSurface.addTo(animation, it, window) }
         windowFollower = window
         surfaceAnimation = animation
         anim.addAnimatorListener(

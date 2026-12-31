@@ -27,6 +27,7 @@ import android.animation.AnimatorSet;
 import android.content.Context;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.gui.WindowAnimation;
 import android.os.IBinder;
 import android.os.UserHandle;
 import android.util.Size;
@@ -52,8 +53,10 @@ import com.android.launcher3.views.FloatingIconView;
 import com.android.launcher3.views.FloatingView;
 import com.android.launcher3.widget.LauncherAppWidgetHostView;
 import com.android.quickstep.util.ActiveGestureLog;
+import com.android.quickstep.util.FloatingIconSurface;
 import com.android.quickstep.util.RectFSpringAnim;
 import com.android.quickstep.util.ScalingWorkspaceRevealAnim;
+import com.android.quickstep.util.SurfaceRectAnimation;
 import com.android.quickstep.util.TaskViewSimulator;
 import com.android.quickstep.views.FloatingWidgetView;
 import com.android.quickstep.views.RecentsView;
@@ -214,6 +217,18 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
                 float iconAlpha = Interpolators.clampToProgress(progress, 0f, windowAlphaThreshold);
                 floatingIconView.update(iconAlpha, currentRect, progress, windowAlphaThreshold,
                         radius, false, overlayAlpha);
+            }
+
+            @Override
+            protected boolean canAnimateInSurfaceFlinger() {
+                // An icon that the view draws would lag behind the window.
+                return floatingIconView.hasTallIcon() && super.canAnimateInSurfaceFlinger();
+            }
+
+            @Override
+            protected void addSurfaceFollowers(SurfaceRectAnimation animation,
+                    WindowAnimation.Follower window) {
+                FloatingIconSurface.addTo(animation, floatingIconView, window);
             }
 
             @Override

@@ -1824,7 +1824,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                     super.onUpdate(currentRectF, progress);
                 }
             };
-            runner.animateInSurfaceFlinger(anim);
+            runner.animateInSurfaceFlinger(anim, floatingIconView);
             anim.addOnUpdateListener(runner);
         } else if (floatingWidget != null) {
             anim.addAnimatorListener(floatingWidget);
@@ -1888,7 +1888,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                     targets, targetRect, closingWindowStartRectF,
                     mLauncher,
                     startWindowCornerRadius);
-            runner.animateInSurfaceFlinger(anim);
+            runner.animateInSurfaceFlinger(anim, null /* floatingIcon */);
             anim.addOnUpdateListener(runner);
         }
 
