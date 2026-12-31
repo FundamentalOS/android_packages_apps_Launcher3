@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2020 The Android Open Source Project
+ * Copyright (C) 2026 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -352,6 +353,12 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
             }
 
             @Override
+            protected boolean canAnimateInSurfaceFlinger() {
+                // The corners of the window follow those that the widget has in each frame.
+                return false;
+            }
+
+            @Override
             protected float getWindowAlpha(float progress) {
                 return 1 - mapBoundToRange(progress, 0, 0.5f, 0, 1, LINEAR);
             }
@@ -443,6 +450,13 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
         @Nullable
         protected View getViewIgnoredInWorkspaceRevealAnimation() {
             return null;
+        }
+
+        @Override
+        protected boolean canAnimateInSurfaceFlinger() {
+            // Shell moves the window after a hand off. The window of another task than the running
+            // one moves out of the screen instead of to the target.
+            return !mHandOffAnimationToHome && !mIsSwipeForSplit && getTargetTaskView() == null;
         }
 
         @NonNull

@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2020 The Android Open Source Project
+ * Copyright (C) 2026 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +19,7 @@ package com.android.quickstep;
 import static com.android.app.animation.Interpolators.ACCELERATE_1_5;
 import static com.android.app.animation.Interpolators.LINEAR;
 import static com.android.launcher3.PagedView.INVALID_PAGE;
+import static com.android.quickstep.util.SurfaceRectAnimation.ACCELERATE_1_5_EXPONENT;
 
 import android.animation.Animator;
 import android.content.Context;
@@ -25,6 +27,7 @@ import android.graphics.Matrix;
 import android.graphics.Matrix.ScaleToFit;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.gui.WindowAnimation;
 import android.view.RemoteAnimationTarget;
 
 import androidx.annotation.NonNull;
@@ -47,6 +50,8 @@ import com.android.quickstep.util.RectFSpringAnim;
 import com.android.quickstep.util.RectFSpringAnim.DefaultSpringConfig;
 import com.android.quickstep.util.RectFSpringAnim.TaskbarHotseatSpringConfig;
 import com.android.quickstep.util.RectFSpringAnim.WidgetSpringConfig;
+import com.android.quickstep.util.SurfaceRectAnimation;
+import com.android.quickstep.util.SurfaceTransaction;
 import com.android.quickstep.util.SurfaceTransaction.SurfaceProperties;
 import com.android.quickstep.util.TaskViewSimulator;
 import com.android.quickstep.util.TransformParams;
@@ -269,6 +274,14 @@ public abstract class SwipeUpAnimationLogic implements
         }
 
         /**
+         * Returns whether the window only moves to its target, fades out up to
+         * {@link #mAlphaEndProgress} and gets round corners, so that SurfaceFlinger can do it.
+         */
+        protected boolean canAnimateInSurfaceFlinger() {
+            return false;
+        }
+
+        /**
          * Sets a {@link com.android.launcher3.views.ClipIconView.TaskViewArtist} that should be
          * used draw a {@link TaskView} during this home animation.
          */
@@ -410,6 +423,7 @@ public abstract class SwipeUpAnimationLogic implements
         homeAnimationFactory.setAnimation(anim);
 
         SpringAnimationRunner runner = new SpringAnimationRunner(
+                anim,
                 homeAnimationFactory,
                 cropRectF,
                 homeToWindowPositionMap,
@@ -453,7 +467,13 @@ public abstract class SwipeUpAnimationLogic implements
         float mTaskViewPivotFractionY;
         float mInitialScroll;
 
+        @Nullable
+        private final SurfaceRectAnimation mSurfaceAnimation;
+        @Nullable
+        private final WindowAnimation.Follower mWindowFollower;
+
         SpringAnimationRunner(
+                RectFSpringAnim anim,
                 HomeAnimationFactory factory,
                 RectF cropRectF,
                 Matrix homeToWindowPositionMap,
@@ -483,6 +503,31 @@ public abstract class SwipeUpAnimationLogic implements
             mRunningTaskViewScrollOffset = factory.isRtl()
                     ? (Math.min(0, -invariantStartRect.right))
                     : (Math.max(0, mDp.getDeviceProperties().getWidthPx() - invariantStartRect.left));
+
+            if (factory.canAnimateInSurfaceFlinger() && mIsPortrait
+                    && homeToWindowPositionMap.isIdentity()
+                    && SurfaceRectAnimation.isEnabled(mContext)) {
+                mSurfaceAnimation = new SurfaceRectAnimation(anim);
+                mWindowFollower = createWindowFollower();
+            } else {
+                mSurfaceAnimation = null;
+                mWindowFollower = null;
+            }
+        }
+
+        /** Describes what {@link #onUpdate} does with the window. */
+        private WindowAnimation.Follower createWindowFollower() {
+            final WindowAnimation.Follower follower = new WindowAnimation.Follower();
+            follower.content = RectFSpringAnim.toBounds(mCropRectF);
+            follower.fit = WindowAnimation.Fit.FILL;
+            follower.endAlpha = 0f;
+            follower.alphaStart = HomeAnimationFactory.ALPHA_START_PROGRESS;
+            follower.alphaEnd = mAnimationFactory.mAlphaEndProgress;
+            follower.alphaExponent = ACCELERATE_1_5_EXPONENT;
+            follower.startRadius = mStartRadius;
+            follower.endRadius = mEndRadius;
+            follower.scaleRadius = true;
+            return follower;
         }
 
         @Override
@@ -543,8 +588,11 @@ public abstract class SwipeUpAnimationLogic implements
                 mLocalTransformParams.setCornerRadius(mStartRadius);
             }
 
-            mLocalTransformParams.applySurfaceParams(
-                    mLocalTransformParams.createSurfaceParams(this));
+            final SurfaceTransaction transaction = mLocalTransformParams.createSurfaceParams(this);
+            if (mSurfaceAnimation != null) {
+                mSurfaceAnimation.update(transaction.getTransaction());
+            }
+            mLocalTransformParams.applySurfaceParams(transaction);
 
             mAnimationFactory.update(
                     currentRect,
@@ -624,6 +672,22 @@ public abstract class SwipeUpAnimationLogic implements
             builder.setMatrix(mMatrix)
                     .setWindowCrop(mCropRect)
                     .setCornerRadius(params.getCornerRadius());
+            if (mSurfaceAnimation != null) {
+                mSurfaceAnimation.addFollower(app.leash, mWindowFollower);
+            }
+        }
+
+        @Override
+        public void onAnimationEnd(Animator animation) {
+            if (mSurfaceAnimation != null) {
+                // SurfaceFlinger ignored the last place of the window if it was still moving it.
+                final SurfaceTransaction transaction = mSurfaceAnimation.isStarted()
+                        ? mLocalTransformParams.createSurfaceParams(this)
+                        : new SurfaceTransaction();
+                mSurfaceAnimation.end(transaction.getTransaction());
+                mLocalTransformParams.applySurfaceParams(transaction);
+            }
+            super.onAnimationEnd(animation);
         }
 
         @Override

@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-     Copyright (C) 2026 FundamentalOS
+<!-- Copyright (C) 2026 FundamentalOS
 
      Licensed under the Apache License, Version 2.0 (the "License");
      you may not use this file except in compliance with the License.
@@ -15,6 +14,9 @@
      limitations under the License.
 -->
 <resources>
+    <!-- Whether SurfaceFlinger, and not the launcher, moves the window that closes to home. -->
+    <bool name="config_animateWindowsInSurfaceFlinger">true</bool>
+
     <!-- Allow rotation by default -->
     <bool name="config_allowRotation">false</bool>
 

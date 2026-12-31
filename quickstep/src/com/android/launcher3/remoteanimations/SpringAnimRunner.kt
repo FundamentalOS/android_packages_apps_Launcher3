@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2026 The Android Open Source Project
+ * Copyright (C) 2026 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,11 +20,15 @@ import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.RectF
+import android.gui.WindowAnimation
 import android.view.RemoteAnimationTarget
 import com.android.app.animation.Interpolators
 import com.android.launcher3.Utilities
+import com.android.launcher3.anim.AnimatorListeners
 import com.android.launcher3.views.ActivityContext
+import com.android.quickstep.util.RectFSpringAnim
 import com.android.quickstep.util.RectFSpringAnim.OnUpdateListener
+import com.android.quickstep.util.SurfaceRectAnimation
 import com.android.quickstep.util.SurfaceTransaction
 import com.android.quickstep.util.SurfaceTransactionApplier
 
@@ -43,7 +48,7 @@ constructor(
     private val appTargets: Array<RemoteAnimationTarget>?,
     targetRect: RectF,
     closingWindowStartRect: RectF,
-    activityContext: ActivityContext,
+    private val activityContext: ActivityContext,
     private val startRadius: Float,
     private val alphaEndProgress: Float = ALPHA_END_PROGRESS,
 ) : OnUpdateListener {
@@ -69,6 +74,9 @@ constructor(
 
     private var windowCornerRadius: Float? = null
 
+    private var surfaceAnimation: SurfaceRectAnimation? = null
+    private var windowFollower: WindowAnimation.Follower? = null
+
     init {
         // transfer the coordinate based on animation target.
         appTargets
@@ -86,12 +94,65 @@ constructor(
         windowCornerRadius = radius
     }
 
+    /**
+     * Lets SurfaceFlinger move the window, if it can do what this runner does. It can not if
+     * [setWindowCornerRadius] is used.
+     */
+    fun animateInSurfaceFlinger(anim: RectFSpringAnim) {
+        val properties = activityContext.deviceProfile.deviceProperties
+        val closingTargets =
+            appTargets?.filter { it.mode == RemoteAnimationTarget.MODE_CLOSING }.orEmpty()
+        if (
+            properties.isLandscape ||
+                closingTargets.isEmpty() ||
+                closingTargets.any { it.windowConfiguration.rotation != properties.rotationHint } ||
+                !SurfaceRectAnimation.isEnabled(activityContext.asContext())
+        ) {
+            return
+        }
+
+        val window =
+            WindowAnimation.Follower().apply {
+                content = RectFSpringAnim.toBounds(windowOriginalBounds)
+                fit = WindowAnimation.Fit.CROP
+                endAlpha = 0f
+                alphaStart = ALPHA_START_PROGRESS
+                alphaEnd = alphaEndProgress
+                alphaExponent = SurfaceRectAnimation.ACCELERATE_1_5_EXPONENT
+                startRadius = this@SpringAnimRunner.startRadius
+                endRadius = this@SpringAnimRunner.endRadius
+            }
+        val animation = SurfaceRectAnimation(anim)
+        windowFollower = window
+        surfaceAnimation = animation
+        anim.addAnimatorListener(
+            AnimatorListeners.forEndCallback(
+                Runnable {
+                    // SurfaceFlinger ignored the last place of the window if it was still moving
+                    // it.
+                    val transaction =
+                        if (animation.isStarted) createTransaction(anim.targetRect, 1f)
+                        else SurfaceTransaction()
+                    animation.end(transaction.transaction)
+                    surfaceApplier.scheduleApply(transaction)
+                }
+            )
+        )
+    }
+
     fun getCornerRadius(progress: Float): Float =
         Utilities.mapRange(progress, startRadius, endRadius)
 
     override fun onUpdate(currentRectF: RectF, progress: Float) {
         appTargets ?: return
+        val transaction = createTransaction(currentRectF, progress)
+        surfaceAnimation?.update(transaction.transaction)
+        surfaceApplier.scheduleApply(transaction)
+    }
+
+    private fun createTransaction(currentRectF: RectF, progress: Float): SurfaceTransaction {
         val transaction = SurfaceTransaction()
+        appTargets ?: return transaction
         for (i in appTargets.indices.reversed()) {
             val target = appTargets[i]
             val builder = transaction.forSurface(target.leash)
@@ -138,12 +199,13 @@ constructor(
                     .setWindowCrop(tmpRect)
                     .setAlpha(getWindowAlpha(progress))
                     .setCornerRadius(windowCornerRadius ?: (getCornerRadius(progress) / scale))
+                windowFollower?.let { surfaceAnimation?.addFollower(target.leash, it) }
             } else if (target.mode == RemoteAnimationTarget.MODE_OPENING) {
                 matrix.setTranslate(tmpPos.x.toFloat(), tmpPos.y.toFloat())
                 builder.setMatrix(matrix).setAlpha(1f)
             }
         }
-        surfaceApplier.scheduleApply(transaction)
+        return transaction
     }
 
     /** Alpha interpolates between [1, 0] between progress values [start, end] */

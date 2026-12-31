@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
+ * Copyright (C) 2026 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,8 +24,10 @@ import android.content.Context;
 import android.graphics.PointF;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.gui.WindowAnimation;
 
 import androidx.annotation.IntDef;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.dynamicanimation.animation.DynamicAnimation.OnAnimationEndListener;
 import androidx.dynamicanimation.animation.FloatPropertyCompat;
@@ -104,6 +107,9 @@ public class RectFSpringAnim extends SurfaceReleaseCheck {
     private SpringAnimation mRectXSpring;
     private SpringAnimation mRectYSpring;
     private SpringAnimation mRectScaleAnim;
+    private float mStartVelocityX;
+    private float mStartVelocityY;
+    private float mStartVelocityScale;
     private boolean mAnimsStarted;
     private boolean mRectXAnimEnded;
     private boolean mRectYAnimEnded;
@@ -272,6 +278,10 @@ public class RectFSpringAnim extends SurfaceReleaseCheck {
                             maybeOnEnd();
                         });
 
+        mStartVelocityX = xVelocityPxPerS;
+        mStartVelocityY = yVelocityPxPerS;
+        mStartVelocityScale = velocityPxPerMs.y * minVisibleChange;
+
         setCanRelease(false);
         mAnimsStarted = true;
 
@@ -282,6 +292,46 @@ public class RectFSpringAnim extends SurfaceReleaseCheck {
         for (Animator.AnimatorListener animatorListener : mAnimatorListeners) {
             animatorListener.onAnimationStart(null);
         }
+    }
+
+    /**
+     * Describes this animation, from its start, to SurfaceFlinger. Nothing follows it yet. It has
+     * to have been started.
+     */
+    @NonNull
+    WindowAnimation toWindowAnimation() {
+        final WindowAnimation animation = new WindowAnimation();
+        animation.start = toBounds(mStartRect);
+        animation.target = toBounds(mTargetRect);
+        animation.tracking = switch (mTracking) {
+            case TRACKING_TOP -> WindowAnimation.Tracking.TOP;
+            case TRACKING_BOTTOM -> WindowAnimation.Tracking.BOTTOM;
+            default -> WindowAnimation.Tracking.CENTER;
+        };
+        animation.springX = toSpring(mRectXSpring);
+        animation.springY = toSpring(mRectYSpring);
+        animation.springSize = toSpring(mRectScaleAnim);
+        animation.velocityX = mStartVelocityX;
+        animation.velocityY = mStartVelocityY;
+        animation.velocitySize = mStartVelocityScale;
+        return animation;
+    }
+
+    @NonNull
+    public static WindowAnimation.Bounds toBounds(@NonNull RectF rect) {
+        final WindowAnimation.Bounds bounds = new WindowAnimation.Bounds();
+        bounds.left = rect.left;
+        bounds.top = rect.top;
+        bounds.right = rect.right;
+        bounds.bottom = rect.bottom;
+        return bounds;
+    }
+
+    private static WindowAnimation.Spring toSpring(SpringAnimation animation) {
+        final WindowAnimation.Spring spring = new WindowAnimation.Spring();
+        spring.stiffness = animation.getSpring().getStiffness();
+        spring.dampingRatio = animation.getSpring().getDampingRatio();
+        return spring;
     }
 
     public void end() {
