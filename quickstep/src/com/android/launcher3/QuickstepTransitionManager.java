@@ -133,7 +133,6 @@ import com.android.internal.util.LatencyTracker;
 import com.android.launcher3.DeviceProfile.OnDeviceProfileChangeListener;
 import com.android.launcher3.LauncherAnimationRunner.RemoteAnimationFactory;
 import com.android.launcher3.anim.AnimationSuccessListener;
-import com.android.launcher3.anim.AnimatorListeners;
 import com.android.launcher3.compat.AccessibilityManagerCompat;
 import com.android.launcher3.desktop.DeskToFullscreenTransition;
 import com.android.launcher3.desktop.DesktopAppLaunchTransition.AppLaunchType;
@@ -1579,20 +1578,36 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             SurfaceControl parent = viewRootImpl != null
                     ? viewRootImpl.getSurfaceControl()
                     : null;
-            SurfaceControl dimLayer = new SurfaceControl.Builder()
-                    .setName("Blur layer")
-                    .setParent(parent)
-                    .setOpaque(false)
-                    .setHidden(false)
-                    .setEffectLayer()
-                    .build();
+            // The layer is built when the animation starts, as only then it gets an end. A layer
+            // that is built before stays if the animation is cancelled before it starts.
+            backgroundRadiusAnim.addListener(new AnimatorListenerAdapter() {
+                private SurfaceControl mDimLayer;
 
-            backgroundRadiusAnim.addListener(AnimatorListeners.forEndCallback(() -> {
-                // Use try-with-resources to ensure the transaction gets closed.
-                try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
-                    transaction.remove(dimLayer).apply();
+                @Override
+                public void onAnimationStart(Animator animation) {
+                    mDimLayer = new SurfaceControl.Builder()
+                            .setName("Blur layer")
+                            .setCallsite("QuickstepTransitionManager#getBackgroundAnimator")
+                            .setParent(parent)
+                            .setOpaque(false)
+                            .setHidden(false)
+                            .setEffectLayer()
+                            .build();
                 }
-            }));
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (mDimLayer == null) {
+                        return;
+                    }
+                    // Use try-with-resources to ensure the transaction gets closed.
+                    try (SurfaceControl.Transaction transaction =
+                                 new SurfaceControl.Transaction()) {
+                        transaction.remove(mDimLayer).apply();
+                    }
+                    mDimLayer = null;
+                }
+            });
         }
 
         return backgroundRadiusAnim;
