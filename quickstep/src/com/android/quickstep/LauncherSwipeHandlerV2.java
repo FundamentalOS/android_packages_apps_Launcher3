@@ -214,6 +214,10 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
             @Override
             protected boolean keepOnDetach(RectFSpringAnim anim) {
                 anim.keepOnDetach(floatingIconView);
+                // A touch that starts reaches the launcher and this gesture in no fixed order.
+                // The gesture decides what becomes of the icon, it ends the animation or lets
+                // the icon go on, so the launcher does not put the icon in its place for it.
+                floatingIconView.setKeptOnTouchDown(true);
                 return true;
             }
 

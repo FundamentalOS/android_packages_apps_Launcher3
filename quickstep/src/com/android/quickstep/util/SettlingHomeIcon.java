@@ -78,6 +78,9 @@ public final class SettlingHomeIcon extends AnimatorListenerAdapter
         launcher.addEventCallback(EVENT_STOPPED, settling.mEnd);
         launcher.addEventCallback(EVENT_DESTROYED, settling.mEnd);
         original.addOnAttachStateChangeListener(settling);
+        // A touch that starts in the launcher does not put this icon in its place, what the
+        // touch turns into ends the icon if it has to.
+        icon.setKeptOnTouchDown(true);
         if (!original.isAttachedToWindow() || launcher.getWorkspace().isPageInTransition()
                 || launcher.getStateManager().getState() != NORMAL) {
             settling.end();

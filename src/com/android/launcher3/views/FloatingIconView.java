@@ -204,6 +204,15 @@ public class FloatingIconView extends FrameLayout implements
         }
     }
 
+    /**
+     * Sets whether this view goes on to its place when a touch starts, instead of being put
+     * there at once. Whoever sets it ends the view where the touch needs it, see
+     * {@link com.android.quickstep.util.SettlingHomeIcon}.
+     */
+    public void setKeptOnTouchDown(boolean kept) {
+        mListenerView.setIgnoreTouchDown(kept);
+    }
+
     /** Returns where the last update put this view. It is empty before the first one. */
     public RectF getCurrentRect() {
         return mCurrentRect;
@@ -894,6 +903,7 @@ public class FloatingIconView extends FrameLayout implements
         mIconOffsetY = 0;
         mCurrentRect.setEmpty();
         mKeepOriginalHidden = false;
+        mListenerView.setIgnoreTouchDown(false);
         setDrawnInSurface(false);
         mMatchVisibilityView = null;
         mFadeOutView = null;

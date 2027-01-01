@@ -478,7 +478,13 @@ public abstract class AbsSwipeUpHandler<
                     }
                     return mRecentsView.getPagedViewOrientedState().getRecentsActivityRotation();
                 }, inputConsumer, /* onTouchDownCallback = */ () -> {
-                    endRunningWindowAnim(mGestureState.getEndTarget() == HOME /* cancel */);
+                    // A touch while the icon of an animation to home still moves into its slot
+                    // ends what the animation does with the window and this gesture, and lets
+                    // the icon go on, if that can be done.
+                    if (mGestureState.getEndTarget() != HOME || mContainer == null
+                            || !detachRunningWindowAnim()) {
+                        endRunningWindowAnim(mGestureState.getEndTarget() == HOME /* cancel */);
+                    }
                     endLauncherTransitionController();
                 }, new InputProxyHandlerFactory(mContainerInterface, mGestureState));
         mTaskAnimationManager = taskAnimationManager;
