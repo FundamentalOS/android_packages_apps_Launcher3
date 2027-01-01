@@ -1321,6 +1321,14 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
         } else {
             animatorSet.playTogether(appAnimator, getBackgroundAnimator());
         }
+        // This animator is delayed, and the one of the app only gets an end when it has started. If
+        // this is cancelled before that, the surfaces are released here. Releasing twice is fine.
+        animatorSet.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                openingSurfaces.release();
+            }
+        });
         return animatorSet;
     }
 
