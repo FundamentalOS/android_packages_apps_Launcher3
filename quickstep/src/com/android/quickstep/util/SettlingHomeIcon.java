@@ -21,12 +21,14 @@ import static com.android.launcher3.LauncherState.NORMAL;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.graphics.RectF;
 import android.view.View;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.Nullable;
 
 import com.android.launcher3.LauncherState;
+import com.android.launcher3.Utilities;
 import com.android.launcher3.statemanager.StateManager;
 import com.android.launcher3.uioverrides.QuickstepLauncher;
 import com.android.launcher3.views.FloatingIconView;
@@ -80,6 +82,36 @@ public final class SettlingHomeIcon extends AnimatorListenerAdapter
                 || launcher.getStateManager().getState() != NORMAL) {
             settling.end();
         }
+    }
+
+    /**
+     * If {@code original} is the view that the icon which is kept takes the place of, ends that
+     * icon, and puts where it is in {@code outBounds}. The view that replaces it can start from
+     * there, and it is not shown in between if it hides the original itself, which is
+     * {@code keepOriginalHidden}.
+     *
+     * @param startScale The scale that is applied to the bounds to get where the view that
+     *                   replaces it starts.
+     * @return whether that was the case
+     */
+    public static boolean takeOver(View original, RectF outBounds, float startScale,
+            boolean keepOriginalHidden) {
+        final SettlingHomeIcon settling = sCurrent;
+        if (settling == null || settling.mOriginal != original
+                || settling.mIcon.getCurrentRect().isEmpty()) {
+            return false;
+        }
+        outBounds.set(settling.mIcon.getCurrentRect());
+        if (startScale > 0f && startScale != 1f) {
+            Utilities.scaleRectFAboutCenter(outBounds, 1f / startScale);
+        }
+        settling.stop();
+        if (keepOriginalHidden) {
+            settling.mIcon.fastFinishKeepingOriginalHidden();
+        } else {
+            settling.mIcon.fastFinish();
+        }
+        return true;
     }
 
     /** Ends the icon that is kept, if there is one, as it is by the end of the animation. */

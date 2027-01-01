@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
- * Copyright (C) 2026 FundamentalOS
+ * Copyright (C) 2026-2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -114,6 +114,11 @@ public class FloatingIconView extends FrameLayout implements
 
     private final Rect mFinalDrawableBounds = new Rect();
 
+    // Where this view was put by the last update
+    private final RectF mCurrentRect = new RectF();
+    // Whether the original icon is left hidden when this view is removed by fastFinish
+    private boolean mKeepOriginalHidden;
+
     private ListenerView mListenerView;
     private Runnable mFastFinishRunnable;
 
@@ -175,6 +180,7 @@ public class FloatingIconView extends FrameLayout implements
      */
     public void update(float alpha, RectF rect, float progress, float shapeProgressStart,
             float cornerRadius, boolean isOpening, int taskViewDrawAlpha) {
+        mCurrentRect.set(rect);
         // The non-running task home animation has some very funky first few frames because this
         // FIV hasn't fully laid out. During those frames, hide this FIV and continue drawing the
         // TaskView directly while transforming it in the place of this FIV. However, if we fade
@@ -196,6 +202,11 @@ public class FloatingIconView extends FrameLayout implements
                 view.setAlpha(1 - Math.min(1f, mapToRange(progress, 0, 0.15f, 0, 1, LINEAR)));
             });
         }
+    }
+
+    /** Returns where the last update put this view. It is empty before the first one. */
+    public RectF getCurrentRect() {
+        return mCurrentRect;
     }
 
     /**
@@ -613,6 +624,15 @@ public class FloatingIconView extends FrameLayout implements
         mFastFinishRunnable = runnable;
     }
 
+    /**
+     * Like {@link #fastFinish()}, but the original view is left hidden. This is for when another
+     * view takes its place in the same frame, and hides it, so that it is not shown for a moment.
+     */
+    public void fastFinishKeepingOriginalHidden() {
+        mKeepOriginalHidden = true;
+        fastFinish();
+    }
+
     @Override
     public void fastFinish() {
         if (mFastFinishRunnable != null) {
@@ -805,7 +825,9 @@ public class FloatingIconView extends FrameLayout implements
             }
 
             if (hideOriginal) {
-                view.updateViewsVisibility(true /* isVisible */);
+                if (!view.mKeepOriginalHidden) {
+                    view.updateViewsVisibility(true /* isVisible */);
+                }
                 view.finish(dragLayer);
             } else {
                 view.finish(dragLayer);
@@ -870,6 +892,8 @@ public class FloatingIconView extends FrameLayout implements
         mBtvDrawable.setBackground(null);
         mFastFinishRunnable = null;
         mIconOffsetY = 0;
+        mCurrentRect.setEmpty();
+        mKeepOriginalHidden = false;
         setDrawnInSurface(false);
         mMatchVisibilityView = null;
         mFadeOutView = null;

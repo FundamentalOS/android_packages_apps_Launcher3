@@ -146,6 +146,7 @@ import com.android.launcher3.remoteanimations.RemoteAnimationCoordinateTransfer;
 import com.android.launcher3.remoteanimations.SpringAnimRunner;
 import com.android.launcher3.remoteanimations.StartingWindowListener;
 import com.android.launcher3.remotetransitions.IRemoteTransitionEx;
+import com.android.launcher3.shortcuts.DeepShortcutView;
 import com.android.launcher3.taskbar.TaskbarInteractor;
 import com.android.launcher3.touch.PagedOrientationHandler;
 import com.android.launcher3.uioverrides.QuickstepLauncher;
@@ -174,6 +175,7 @@ import com.android.quickstep.util.RectFSpringAnim;
 import com.android.quickstep.util.RectFSpringAnim.DefaultSpringConfig;
 import com.android.quickstep.util.RectFSpringAnim.WidgetSpringConfig;
 import com.android.quickstep.util.ScalingWorkspaceRevealAnim;
+import com.android.quickstep.util.SettlingHomeIcon;
 import com.android.quickstep.util.SurfaceTransaction;
 import com.android.quickstep.util.SurfaceTransaction.SurfaceProperties;
 import com.android.quickstep.util.SurfaceTransactionApplier;
@@ -991,6 +993,13 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                         : mLauncher.getTaskbarInteractor().findMatchingAsyncView(v),
                 null /* fadeOutView */, !appTargetsAreTranslucent, launcherIconBounds,
                 true /* isOpening */);
+        // If the icon is the one that a swipe up to home is still moving into its slot, the launch
+        // starts from where that icon is, and it is replaced without the original showing.
+        SettlingHomeIcon.takeOver(v, launcherIconBounds,
+                v instanceof BubbleTextView btv && btv.getIcon() != null
+                        && !(v.getParent() instanceof DeepShortcutView)
+                        ? btv.getIcon().getAnimatedScale() : 1f,
+                !appTargetsAreTranslucent);
         Rect crop = new Rect();
         Matrix matrix = new Matrix();
 
