@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 FundamentalOS
+ * Copyright (C) 2026-2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -144,6 +144,8 @@ public class FloatingIconSurface {
     /** The view shows the original icon again in the frame that applies this transaction. */
     private void release(Transaction transaction) {
         mIsReleased = true;
+        // If the animation goes on without SurfaceFlinger, the view draws the icon from here.
+        mView.setDrawnInSurface(false);
         if (mIcon != null) {
             transaction.remove(mIcon);
         }

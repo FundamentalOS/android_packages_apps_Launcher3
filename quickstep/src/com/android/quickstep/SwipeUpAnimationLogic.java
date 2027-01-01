@@ -545,9 +545,9 @@ public abstract class SwipeUpAnimationLogic implements
             }
 
             // The window is not seen anymore once it is transparent. From there, what follows
-            // the rect without it can be left to go on alone.
-            if (mTargetTaskView == null && mSurfaceAnimation == null
-                    && factory.keepOnDetach(anim)) {
+            // the rect without it can be left to go on alone. If SurfaceFlinger moves the layers,
+            // it stops then, and the launcher draws and moves what is left, see onDetach().
+            if (mTargetTaskView == null && factory.keepOnDetach(anim)) {
                 mAnim = anim;
                 anim.keepOnDetach(this);
                 anim.setDetachableFrom(factory.mAlphaEndProgress);
@@ -633,7 +633,14 @@ public abstract class SwipeUpAnimationLogic implements
 
             final SurfaceTransaction transaction = mLocalTransformParams.createSurfaceParams(this);
             if (mSurfaceAnimation != null) {
-                mSurfaceAnimation.update(transaction.getTransaction());
+                if (mDetaching) {
+                    // SurfaceFlinger lets go of the layers in the frame that gives the window its
+                    // last place. The layers that moved with the window are removed in it, and
+                    // the views that they stood for draw again, and go on with the animation.
+                    mSurfaceAnimation.end(transaction.getTransaction());
+                } else {
+                    mSurfaceAnimation.update(transaction.getTransaction());
+                }
             }
             mLocalTransformParams.applySurfaceParams(transaction);
 
