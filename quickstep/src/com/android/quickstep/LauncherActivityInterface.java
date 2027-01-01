@@ -173,9 +173,16 @@ public final class LauncherActivityInterface extends
 
         // The state hides the home screen in one step. If it is still seen behind the window of
         // an app that is opening, which this gesture takes over, it fades out instead.
-        final HomeContentFade homeFade = container.isInState(NORMAL)
-                && LaunchHandoff.get().isHomeSeenBehindLaunch()
-                ? HomeContentFade.capture(container) : null;
+        final boolean homeSeen = container.isInState(NORMAL)
+                && LaunchHandoff.get().isHomeSeenBehindLaunch();
+        final HomeContentFade homeFade = homeSeen ? HomeContentFade.capture(container) : null;
+        if (homeSeen) {
+            // The depth and the blur of the state are not set in one step either. The launch that
+            // is still playing writes the depth too, until the window is taken, so the state
+            // stays a lower limit for what is blended.
+            container.getDepthController().blendDepthChange(HomeContentFade.DURATION_MS,
+                    true /* keepStateDepth */);
+        }
         QuickstepLauncher launcher = factory.initBackgroundStateUI();
         if (homeFade != null) {
             homeFade.start();

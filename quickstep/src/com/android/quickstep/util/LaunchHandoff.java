@@ -141,6 +141,9 @@ public final class LaunchHandoff {
     private boolean mThresholdReached;
     @Nullable
     private Visuals mHandingOffVisuals;
+    // A gesture took the window of a launch and goes home without the background state, and the
+    // animation that reveals the home screen is to blend the depth, see onHomeRevealStart().
+    private boolean mBlendDepthForHome;
     private final ArrayList<Visuals> mActiveVisuals = new ArrayList<>();
 
     private LaunchHandoff() { }
@@ -369,6 +372,7 @@ public final class LaunchHandoff {
     @MainThread
     public void claim(@NonNull Object claimant) {
         mThresholdReached = false;
+        mBlendDepthForHome = false;
         synchronized (this) {
             mClaimant = claimant;
         }
@@ -541,8 +545,23 @@ public final class LaunchHandoff {
         HomeContentFade.finishCurrent();
         for (Visuals visuals : new ArrayList<>(mActiveVisuals)) {
             if (visuals.mTaken && visuals.mOwner == gesture) {
+                mBlendDepthForHome = true;
                 visuals.releaseAtThreshold();
             }
+        }
+    }
+
+    /**
+     * Called before the animation that reveals the home screen after a gesture sets the depth
+     * to where it starts. If the gesture took the window of a launch, the depth and the blur
+     * behind that window move there in the time in which the backdrop fades out, not in one step.
+     */
+    @MainThread
+    public void onHomeRevealStart(@NonNull BaseDepthControllerImpl<?, ?> depthController) {
+        if (mBlendDepthForHome) {
+            mBlendDepthForHome = false;
+            depthController.blendDepthChange(HomeContentFade.DURATION_MS,
+                    false /* keepStateDepth */);
         }
     }
 
@@ -625,6 +644,7 @@ public final class LaunchHandoff {
             visuals.dropWithoutViews();
         }
         mThresholdReached = false;
+        mBlendDepthForHome = false;
     }
 
     // ---------------------------------------------------------------------------------------------

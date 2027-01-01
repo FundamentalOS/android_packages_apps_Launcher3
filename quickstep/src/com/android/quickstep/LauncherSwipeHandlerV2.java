@@ -464,6 +464,7 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
         @Override
         protected void playScalingRevealAnimation() {
             if (mContainer != null) {
+                LaunchHandoff.get().onHomeRevealStart(mContainer.getDepthController());
                 new ScalingWorkspaceRevealAnim(mContainer, mSiblingAnimation,
                         getWindowTargetRect(), true /* startImminent */,
                         true /* forceScalingAnimation */, true /* playAlphaReveal */,
@@ -516,6 +517,7 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
          */
         protected void playScalingRevealAnimation() {
             if (mContainer != null) {
+                LaunchHandoff.get().onHomeRevealStart(mContainer.getDepthController());
                 new ScalingWorkspaceRevealAnim(
                         mContainer, null /* siblingAnimation */, null /* windowTargetRect */,
                         true /* startImminent */, true /* forceScalingAnimation */,

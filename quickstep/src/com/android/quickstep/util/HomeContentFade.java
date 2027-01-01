@@ -47,7 +47,7 @@ import java.util.ArrayList;
 public final class HomeContentFade {
 
     /** The same time in which {@link LaunchBackdrop} fades out. */
-    private static final long DURATION_MS = 120;
+    public static final long DURATION_MS = 120;
 
     @Nullable
     private static HomeContentFade sCurrent;

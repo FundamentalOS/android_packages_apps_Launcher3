@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2022 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,6 +18,11 @@ package com.android.quickstep.util;
 
 import static android.os.Trace.TRACE_TAG_APP;
 
+import static com.android.app.animation.Interpolators.LINEAR;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.WallpaperManager;
 import android.content.Context;
 import android.gui.EarlyWakeupInfo;
@@ -27,6 +33,7 @@ import android.util.FloatProperty;
 import android.util.Log;
 import android.view.SurfaceControl;
 
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -99,6 +106,19 @@ public class BaseDepthControllerImpl<
      * @see android.service.wallpaper.WallpaperService.Engine#onZoomChanged(float)
      */
     private float mDepth;
+    // The depth that was set last. It is mDepth, but while a change is blended, see
+    // blendDepthChange().
+    private float mRequestedDepth;
+    private boolean mBlending;
+    private boolean mBlendKeepsStateDepth;
+    private float mBlendFromDepth;
+    // The blur at the start of the blend, as a ratio of the maximum.
+    private float mBlendFromBlur;
+    private float mBlendProgress;
+    // What the last frame of the blend has applied, to see if this one changes anything.
+    private float mBlendAppliedBlur;
+    @Nullable
+    private ValueAnimator mBlendAnimator;
     // Used just for animating wallpaper zoom without affecting blur.
     private final AnimatedFloat mWallpaperZoomOnly = new AnimatedFloat(this::applyDepthAndBlur);
 
@@ -258,7 +278,7 @@ public class BaseDepthControllerImpl<
         boolean hasOpaqueBg = mContainer.getScrimView().isFullyOpaque();
         boolean isSurfaceOpaque = !mHasContentBehindContainer && hasOpaqueBg && !mPauseBlurs;
         // Only use depth for blur, not wallpaper zoom amount in case only zoom is applied.
-        float blurAmount = mapDepthToBlur(mDepth);
+        float blurAmount = getBlurAmount();
         SurfaceControl blurSurface = mBlurSurface != null ? mBlurSurface : mBaseSurface;
 
         int previousBlur = mCurrentBlur;
@@ -356,11 +376,108 @@ public class BaseDepthControllerImpl<
             int depthI = (int) (depth * 256);
             depthF = depthI / 256f;
         }
+        mRequestedDepth = depthF;
+        if (mBlending) {
+            // The next frame of the blend shows it.
+            return;
+        }
         if (Float.compare(mDepth, depthF) == 0) {
             return;
         }
         mDepth = depthF;
         applyDepthAndBlur();
+    }
+
+    /**
+     * Shows the wallpaper zoom and the blur as they are now, and moves them to what they are set
+     * to, or will be set to, in the next {@code durationMs} in a straight line, instead of in one
+     * step. It is for a change that is not seen otherwise to be continuous, for a state that is
+     * set while the look of something else is still on the screen. It is to be called before
+     * the depth is set. What is set meanwhile is not applied, the blend applies it in every
+     * frame, and it leaves the values as they are set at its end. The blur is moved on its
+     * own: it reaches its maximum at a small depth.
+     *
+     * @param keepStateDepth whether the depth of the state of the container is a lower limit for
+     *                       what the blend moves to. It is for what sets the depth of another
+     *                       animation after the state was set, which is gone from here on.
+     */
+    @MainThread
+    public void blendDepthChange(long durationMs, boolean keepStateDepth) {
+        cancelBlend();
+        mBlendFromDepth = mDepth;
+        mBlendFromBlur = mMaxBlurRadius > 0 ? (float) mCurrentBlur / mMaxBlurRadius : 0;
+        mBlendAppliedBlur = mBlendFromBlur;
+        mBlendProgress = 0;
+        mBlendKeepsStateDepth = keepStateDepth;
+        mBlending = true;
+        final ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(durationMs);
+        animator.setInterpolator(LINEAR);
+        animator.addUpdateListener(a -> {
+            if (mBlendAnimator != a) {
+                return;
+            }
+            mBlendProgress = a.getAnimatedFraction();
+            final float depth = getBlendedDepth();
+            final float blur = getBlurAmount();
+            if (Float.compare(depth, mDepth) != 0 || Float.compare(blur, mBlendAppliedBlur) != 0) {
+                mDepth = depth;
+                mBlendAppliedBlur = blur;
+                applyDepthAndBlur();
+            }
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            private boolean mCancelled;
+
+            @Override
+            public void onAnimationCancel(Animator a) {
+                mCancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator a) {
+                if (mCancelled || mBlendAnimator != a) {
+                    return;
+                }
+                mBlendAnimator = null;
+                mDepth = getBlendedDepth();
+                mBlending = false;
+                applyDepthAndBlur();
+            }
+        });
+        mBlendAnimator = animator;
+        animator.start();
+    }
+
+    /** Stops the blend where it is, and leaves the depth as it is shown. */
+    private void cancelBlend() {
+        if (mBlendAnimator != null) {
+            final ValueAnimator animator = mBlendAnimator;
+            mBlendAnimator = null;
+            animator.cancel();
+        }
+        mBlending = false;
+    }
+
+    /** What the blend moves to: the depth that was set last, or the one of the state. */
+    private float getBlendTarget() {
+        if (mBlendKeepsStateDepth) {
+            return Math.max(mRequestedDepth,
+                    mContainer.getStateManager().getState().getDepth(mContainer));
+        }
+        return mRequestedDepth;
+    }
+
+    private float getBlendedDepth() {
+        return mBlendFromDepth + (getBlendTarget() - mBlendFromDepth) * mBlendProgress;
+    }
+
+    private float getBlurAmount() {
+        if (!mBlending) {
+            return mapDepthToBlur(mDepth);
+        }
+        return mBlendFromBlur
+                + (mapDepthToBlur(getBlendTarget()) - mBlendFromBlur) * mBlendProgress;
     }
 
     /**
