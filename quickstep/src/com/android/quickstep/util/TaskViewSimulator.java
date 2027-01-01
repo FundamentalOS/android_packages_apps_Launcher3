@@ -159,6 +159,10 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
     private final RectF mHandoffGestureRect = new RectF();
     private final RectF mHandoffStateRect = new RectF();
     private final RectF mHandoffRect = new RectF();
+    // Where the gesture had the window when it took it, to know how the finger has moved since
+    private final RectF mHandoffGestureStartRect = new RectF();
+    private boolean mHandoffHasGestureStartRect = false;
+    private final Matrix mHandoffMovedMatrix = new Matrix();
 
     public TaskViewSimulator(Context context, BaseContainerInterface sizeStrategy,
             boolean isDesktop, int desktopTaskIndex) {
@@ -490,6 +494,7 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
             return;
         }
         mHandoffState = new HandoffWindowState(state);
+        mHandoffHasGestureStartRect = false;
     }
 
     /**
@@ -589,10 +594,30 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
         final RectF stateRect = mHandoffStateRect;
         stateRect.set(state.crop);
         state.matrix.mapRect(stateRect);
-        final float stateScreenRadius = state.matrix.mapRadius(state.cornerRadius);
+        float stateScreenRadius = state.matrix.mapRadius(state.cornerRadius);
+
+        // The window of the state moves with the finger from the first frame: it is taken along
+        // by what the gesture has done to its own window since it took this one. Mixing with the
+        // place where the state was would hold the window back while the finger moves on.
+        if (!mHandoffHasGestureStartRect) {
+            mHandoffGestureStartRect.set(gestureRect);
+            mHandoffHasGestureStartRect = true;
+        }
+        final RectF startRect = mHandoffGestureStartRect;
+        final float moved = startRect.width() > 0 ? gestureRect.width() / startRect.width() : 1f;
+        mHandoffMovedMatrix.set(state.matrix);
+        mHandoffMovedMatrix.postTranslate(-startRect.centerX(), -startRect.centerY());
+        mHandoffMovedMatrix.postScale(moved, moved);
+        mHandoffMovedMatrix.postTranslate(gestureRect.centerX(), gestureRect.centerY());
+        stateRect.set(
+                gestureRect.centerX() + (stateRect.left - startRect.centerX()) * moved,
+                gestureRect.centerY() + (stateRect.top - startRect.centerY()) * moved,
+                gestureRect.centerX() + (stateRect.right - startRect.centerX()) * moved,
+                gestureRect.centerY() + (stateRect.bottom - startRect.centerY()) * moved);
+        stateScreenRadius *= moved;
 
         // The matrix moves between the two, the screen rect and radius follow it
-        state.matrix.getValues(mHandoffValuesOther);
+        mHandoffMovedMatrix.getValues(mHandoffValuesOther);
         for (int i = 0; i < 9; i++) {
             mHandoffValues[i] += (mHandoffValuesOther[i] - mHandoffValues[i]) * k;
         }
