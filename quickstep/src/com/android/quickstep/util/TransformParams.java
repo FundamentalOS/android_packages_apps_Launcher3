@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2020 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -213,7 +214,9 @@ public class TransformParams {
         for (TransitionInfo.Change change : mTransitionInfo.getChanges()) {
             if (change.getTaskInfo() == null) continue;
             if (change.getTaskInfo().taskId == app.taskId) {
-                return change.getLeash();
+                // The info is released when the recents animation is cleaned up.
+                final SurfaceControl leash = change.getLeash();
+                return leash.isValid() ? leash : null;
             }
         }
         return null;

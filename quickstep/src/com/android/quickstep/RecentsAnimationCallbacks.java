@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -116,6 +117,10 @@ public class RecentsAnimationCallbacks implements
                 .count() > 0;
         if (appCount == 0 && (!mIsContainerRecentsSurfaceManager || isOpeningHome)) {
             ActiveGestureProtoLogProxy.logOnRecentsAnimationStartCancelled();
+            // No listener gets the info, nobody else releases its surfaces.
+            if (transitionInfo != null) {
+                transitionInfo.releaseAllSurfaces();
+            }
             // Edge case, if there are no closing app targets, then Launcher has nothing to handle
             notifyAnimationCanceled();
             animationController.finish(false /* toHome */, false /* sendUserLeaveHint */,
@@ -126,6 +131,10 @@ public class RecentsAnimationCallbacks implements
         mController = new RecentsAnimationController(animationController,
                 this::onAnimationFinished);
         if (mCancelled) {
+            // No listener gets the info, nobody else releases its surfaces.
+            if (transitionInfo != null) {
+                transitionInfo.releaseAllSurfaces();
+            }
             Utilities.postAsyncCallback(
                     MAIN_EXECUTOR.getHandler(),
                     () -> mController.finishAnimationToApp(new ActiveGestureLog.CompoundString(

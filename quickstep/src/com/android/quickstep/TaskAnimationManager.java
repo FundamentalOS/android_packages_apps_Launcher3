@@ -691,6 +691,11 @@ public class TaskAnimationManager implements RecentsAnimationCallbacks.RecentsAn
         if (mTargets != null) {
             mTargets.release();
         }
+        // The transition info of the animation is a copy that the system sent to this process, its
+        // surfaces are only used for the animation. The system keeps its own.
+        if (mTransitionInfo != null) {
+            mTransitionInfo.releaseAllSurfaces();
+        }
 
         // Clean up all listeners to ensure we don't get subsequent callbacks
         if (mCallbacks != null) {
