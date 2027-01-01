@@ -599,9 +599,10 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
         // The window of the state moves with the finger from the first frame: it is taken along
         // by what the gesture has done to its own window since it took this one. Mixing with the
         // place where the state was would hold the window back while the finger moves on.
+        // A window without a size is not where the gesture has it, its progress is not set yet.
         if (!mHandoffHasGestureStartRect) {
             mHandoffGestureStartRect.set(gestureRect);
-            mHandoffHasGestureStartRect = true;
+            mHandoffHasGestureStartRect = gestureRect.width() > 0;
         }
         final RectF startRect = mHandoffGestureStartRect;
         final float moved = startRect.width() > 0 ? gestureRect.width() / startRect.width() : 1f;

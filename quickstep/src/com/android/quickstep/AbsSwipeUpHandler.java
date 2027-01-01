@@ -1208,6 +1208,19 @@ public abstract class AbsSwipeUpHandler<
             handedOff.abandon("state not usable");
             return;
         }
+        // The recents transition can start before the finger has passed the slop, and then nothing
+        // has set the progress of the gesture yet. Its window would have no size, and the simulator
+        // remembers the place of that window to know how far the finger moves it from here.
+        final AnimatorControllerWithResistance playbackController =
+                mRemoteTargetHandles[0].getPlaybackController();
+        if (playbackController != null) {
+            playbackController.setProgress(
+                    Math.max(getCurrentShiftValue(), getScaleProgressDueToScroll()),
+                    mDragLengthFactor);
+        }
+        if (shouldLinkRecentsViewScroll() && mRecentsView != null) {
+            tvs.setScroll(mRecentsView.getScrollOffset());
+        }
         // The old layer of the task gets its state back, and the new layer of the transition gets
         // the place of the window, in one transaction. If the window is drawn twice or not at all
         // in between, it jumps.
