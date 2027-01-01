@@ -316,6 +316,22 @@ public final class LaunchHandoff {
     }
 
     /**
+     * Whether the home screen is seen behind the window of a launch that a gesture takes over, or
+     * has taken over and not yet hidden: the gesture has claimed a launch, or what is behind a
+     * window that was handed off is still kept. The background state would hide the home screen
+     * in one step then, see {@link HomeContentFade}.
+     */
+    @MainThread
+    public boolean isHomeSeenBehindLaunch() {
+        synchronized (this) {
+            if (mClaimant != null) {
+                return true;
+            }
+        }
+        return !mActiveVisuals.isEmpty();
+    }
+
+    /**
      * Called before the state of the launcher is reset for a gesture that is cleaned up. If a
      * launch that can be handed off is playing, its animation is taken off the state manager, so
      * that it plays on until the window is handed off to a gesture, or it ends, instead of being
@@ -521,6 +537,8 @@ public final class LaunchHandoff {
      */
     @MainThread
     public void onHomeAnimationStart(@NonNull Object gesture) {
+        // The animation to home moves the home screen from here on.
+        HomeContentFade.finishCurrent();
         for (Visuals visuals : new ArrayList<>(mActiveVisuals)) {
             if (visuals.mTaken && visuals.mOwner == gesture) {
                 visuals.releaseAtThreshold();
@@ -535,6 +553,7 @@ public final class LaunchHandoff {
      */
     @MainThread
     public void onGestureEnded(@NonNull Object gesture, boolean toHome) {
+        HomeContentFade.finishCurrent();
         abandonFor(gesture, "gesture ended");
         for (Visuals visuals : new ArrayList<>(mActiveVisuals)) {
             if (visuals.mOwner == gesture) {

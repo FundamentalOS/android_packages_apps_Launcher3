@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -61,6 +62,8 @@ import com.android.quickstep.dagger.QuickstepBaseAppComponent;
 import com.android.quickstep.orientation.RecentsPagedOrientationHandler;
 import com.android.quickstep.util.AnimatorControllerWithResistance;
 import com.android.quickstep.util.ContextInitListener;
+import com.android.quickstep.util.HomeContentFade;
+import com.android.quickstep.util.LaunchHandoff;
 import com.android.quickstep.util.LayoutUtils;
 import com.android.quickstep.views.RecentsView;
 import com.android.systemui.plugins.shared.LauncherOverlayManager;
@@ -168,7 +171,15 @@ public final class LauncherActivityInterface extends
             }
         };
 
+        // The state hides the home screen in one step. If it is still seen behind the window of
+        // an app that is opening, which this gesture takes over, it fades out instead.
+        final HomeContentFade homeFade = container.isInState(NORMAL)
+                && LaunchHandoff.get().isHomeSeenBehindLaunch()
+                ? HomeContentFade.capture(container) : null;
         QuickstepLauncher launcher = factory.initBackgroundStateUI();
+        if (homeFade != null) {
+            homeFade.start();
+        }
         // Since all apps is not visible, we can safely reset the scroll position.
         // This ensures then the next swipe up to all-apps starts from scroll 0.
         launcher.getAppsView().reset(false /* animate */, true /* clearScrim */);
