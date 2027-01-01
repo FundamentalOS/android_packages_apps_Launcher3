@@ -684,7 +684,23 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             boolean launcherClosing) {
         // Set the state animation first so that any state listeners are called
         // before our internal listeners.
+        final View workspace = mLauncher.getWorkspace();
+        final View hotseat = mLauncher.getHotseat();
+        final float workspaceScale = workspace.getScaleX();
+        final float hotseatScale = hotseat.getScaleX();
         mLauncher.getStateManager().setCurrentAnimation(anim);
+        if (launcherClosing) {
+            // If an animation of the home screen was still playing, such as the one that reveals
+            // it after a gesture, it is cancelled by this, and the state is applied again. That
+            // puts the home screen at rest in one step. It goes back to the scale it was seen
+            // at, and the animation of the launch starts from there.
+            if (workspace.getScaleX() != workspaceScale) {
+                SCALE_PROPERTY.set(workspace, workspaceScale);
+            }
+            if (hotseat.getScaleX() != hotseatScale) {
+                SCALE_PROPERTY.set(hotseat, hotseatScale);
+            }
+        }
 
         // If a gesture interrupts this launch, the window can be handed to it where it is.
         final LaunchHandoff.Session handoffSession = launcherClosing
