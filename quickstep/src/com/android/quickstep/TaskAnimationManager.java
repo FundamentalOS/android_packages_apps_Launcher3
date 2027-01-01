@@ -59,6 +59,7 @@ import com.android.quickstep.fallback.RecentsState;
 import com.android.quickstep.util.ActiveGestureLog;
 import com.android.quickstep.util.ActiveGestureProtoLogProxy;
 import com.android.quickstep.util.LaunchHandoff;
+import com.android.quickstep.util.SettlingHomeIcon;
 import com.android.quickstep.util.SystemUiFlagUtils;
 import com.android.quickstep.views.RecentsView;
 import com.android.quickstep.views.RecentsViewContainer;
@@ -172,6 +173,9 @@ public class TaskAnimationManager implements RecentsAnimationCallbacks.RecentsAn
     public RecentsAnimationCallbacks startRecentsAnimation(@NonNull GestureState gestureState,
             Intent intent, RecentsAnimationCallbacks.RecentsAnimationListener listener) {
         ActiveGestureProtoLogProxy.logStartRecentsAnimation();
+        // An icon that still settles after the last gesture is not where the new one is taking
+        // the window to.
+        SettlingHomeIcon.endAll();
         // Check displayId
         if (mDisplayId != gestureState.getDisplayId()) {
             String msg = String.format(Locale.ENGLISH,

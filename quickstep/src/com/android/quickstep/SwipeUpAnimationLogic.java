@@ -242,6 +242,20 @@ public abstract class SwipeUpAnimationLogic implements
 
         public void setAnimation(RectFSpringAnim anim) { }
 
+        /**
+         * Marks, with {@link RectFSpringAnim#keepOnDetach}, what of this factory goes on with
+         * the animation when the window is let go, see {@link RectFSpringAnim#detach}.
+         *
+         * @return whether the animation can go on by {@link #update}, and only by it, after that.
+         *         Then {@link #onDetached} is called when it does.
+         */
+        protected boolean keepOnDetach(RectFSpringAnim anim) {
+            return false;
+        }
+
+        /** Called when the animation goes on without the window, see {@link #keepOnDetach}. */
+        protected void onDetached(RectFSpringAnim anim) { }
+
         public void update(RectF currentRect, float progress, float radius, int overlayAlpha) { }
 
         public void onCancel() { }
@@ -479,6 +493,14 @@ public abstract class SwipeUpAnimationLogic implements
         @Nullable
         private final WindowAnimation.Follower mWindowFollower;
 
+        // Set if the animation can go on without the window, see RectFSpringAnim#detach.
+        @Nullable
+        private RectFSpringAnim mAnim;
+        // True while the window is given its last frame, when only it is updated.
+        private boolean mDetaching;
+        // True if the window is let go. From then on, only the factory is updated.
+        private boolean mWindowDetached;
+
         SpringAnimationRunner(
                 RectFSpringAnim anim,
                 HomeAnimationFactory factory,
@@ -521,6 +543,15 @@ public abstract class SwipeUpAnimationLogic implements
                 mSurfaceAnimation = null;
                 mWindowFollower = null;
             }
+
+            // The window is not seen anymore once it is transparent. From there, what follows
+            // the rect without it can be left to go on alone.
+            if (mTargetTaskView == null && mSurfaceAnimation == null
+                    && factory.keepOnDetach(anim)) {
+                mAnim = anim;
+                anim.keepOnDetach(this);
+                anim.setDetachableFrom(factory.mAlphaEndProgress);
+            }
         }
 
         /** Describes what {@link #onUpdate} does with the window. */
@@ -541,6 +572,10 @@ public abstract class SwipeUpAnimationLogic implements
         @Override
         public void onUpdate(RectF currentRect, float progress) {
             float cornerRadius = Utilities.mapRange(progress, mStartRadius, mEndRadius);
+            if (mWindowDetached) {
+                mAnimationFactory.update(currentRect, progress, mMatrix.mapRadius(cornerRadius), 0);
+                return;
+            }
             float alpha = mAnimationFactory.getWindowAlpha(progress);
 
             mHomeAnim.setPlayFraction(progress);
@@ -602,11 +637,13 @@ public abstract class SwipeUpAnimationLogic implements
             }
             mLocalTransformParams.applySurfaceParams(transaction);
 
-            mAnimationFactory.update(
-                    currentRect,
-                    progress,
-                    mMatrix.mapRadius(cornerRadius),
-                    mTargetTaskView == null ? 0 : (int) (alpha * 255));
+            if (!mDetaching) {
+                mAnimationFactory.update(
+                        currentRect,
+                        progress,
+                        mMatrix.mapRadius(cornerRadius),
+                        mTargetTaskView == null ? 0 : (int) (alpha * 255));
+            }
 
             if (mTargetTaskView == null) {
                 return;
@@ -686,7 +723,22 @@ public abstract class SwipeUpAnimationLogic implements
         }
 
         @Override
+        public void onDetach(RectF targetRect) {
+            // The window gets the last frame, as at the end of the animation. It is transparent,
+            // and is not touched again, the surfaces of the gesture can be released.
+            mDetaching = true;
+            onUpdate(targetRect, 1f);
+            mDetaching = false;
+            mWindowDetached = true;
+            mHomeAnim.getAnimationPlayer().end();
+            mAnimationFactory.onDetached(mAnim);
+        }
+
+        @Override
         public void onAnimationEnd(Animator animation) {
+            if (mWindowDetached) {
+                return;
+            }
             if (mSurfaceAnimation != null) {
                 // SurfaceFlinger ignored the last place of the window if it was still moving it.
                 final SurfaceTransaction transaction = mSurfaceAnimation.isStarted()
@@ -768,6 +820,17 @@ public abstract class SwipeUpAnimationLogic implements
 
         void cancel();
 
+        /**
+         * Ends what this animation does with the window and the gesture, and lets it go on for
+         * what does not depend on them, see {@link RectFSpringAnim#detach}.
+         *
+         * @return false, and nothing is done, if that can not be done. The animation is still
+         *         running then.
+         */
+        default boolean detach() {
+            return false;
+        }
+
         static RunningWindowAnim wrap(Animator animator) {
             return new RunningWindowAnim() {
                 @Override
@@ -792,6 +855,11 @@ public abstract class SwipeUpAnimationLogic implements
                 @Override
                 public void cancel() {
                     rectFSpringAnim.cancel();
+                }
+
+                @Override
+                public boolean detach() {
+                    return rectFSpringAnim.detach();
                 }
             };
         }

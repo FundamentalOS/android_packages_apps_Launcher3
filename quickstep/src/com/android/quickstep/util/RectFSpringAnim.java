@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
- * Copyright (C) 2026 FundamentalOS
+ * Copyright (C) 2026-2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -114,6 +114,9 @@ public class RectFSpringAnim extends SurfaceReleaseCheck {
     private boolean mRectXAnimEnded;
     private boolean mRectYAnimEnded;
     private boolean mRectScaleAnimEnded;
+    // The progress of the scale from which detach() can be used, and what it leaves running.
+    private float mDetachableFromProgress = Float.MAX_VALUE;
+    private final List<Object> mKeptOnDetach = new ArrayList<>();
 
     /**
      * Indicates which part of the start & target rects we are interpolating between.
@@ -201,6 +204,66 @@ public class RectFSpringAnim extends SurfaceReleaseCheck {
 
     public void addAnimatorListener(Animator.AnimatorListener animatorListener) {
         mAnimatorListeners.add(animatorListener);
+    }
+
+    /**
+     * Lets {@link #detach} be used once the scale of the rect is at {@code fromProgress}. Without
+     * this, it can not be used.
+     */
+    public void setDetachableFrom(float fromProgress) {
+        mDetachableFromProgress = fromProgress;
+    }
+
+    /**
+     * Marks an {@link OnUpdateListener} or an {@link Animator.AnimatorListener} that is added to
+     * this animation as one that {@link #detach} leaves running.
+     */
+    public void keepOnDetach(Object listener) {
+        mKeptOnDetach.add(listener);
+    }
+
+    /**
+     * Ends this animation for all of its listeners but those that were marked with
+     * {@link #keepOnDetach}, the way {@link #end} does, but without moving the rect to its target.
+     * The others are given the target as the last rect, and told that the animation has ended, and
+     * that the surfaces it used can be released. The animation goes on for the kept ones, they are
+     * also told by {@link OnUpdateListener#onDetach}. It ends by itself, or by {@link #end}.
+     *
+     * @return false, and nothing is done, if the animation is not running, or its scale has not
+     *         reached the progress given to {@link #setDetachableFrom}.
+     */
+    public boolean detach() {
+        if (!mAnimsStarted || isEnded() || mKeptOnDetach.isEmpty()
+                || mCurrentScaleProgress < mDetachableFromProgress) {
+            return false;
+        }
+        final List<OnUpdateListener> ending = new ArrayList<>();
+        for (int i = mOnUpdateListeners.size() - 1; i >= 0; i--) {
+            if (!mKeptOnDetach.contains(mOnUpdateListeners.get(i))) {
+                ending.add(0, mOnUpdateListeners.remove(i));
+            }
+        }
+        final List<Animator.AnimatorListener> endingAnimators = new ArrayList<>();
+        for (int i = mAnimatorListeners.size() - 1; i >= 0; i--) {
+            if (!mKeptOnDetach.contains(mAnimatorListeners.get(i))) {
+                endingAnimators.add(0, mAnimatorListeners.remove(i));
+            }
+        }
+        final List<OnUpdateListener> kept = new ArrayList<>(mOnUpdateListeners);
+
+        for (OnUpdateListener onUpdateListener : ending) {
+            onUpdateListener.onUpdate(mTargetRect, 1f);
+        }
+        // The kept ones do the last of what they do with the surfaces here, before the surfaces
+        // can be released, as at the end of the animation.
+        for (OnUpdateListener onUpdateListener : kept) {
+            onUpdateListener.onDetach(mTargetRect);
+        }
+        setCanRelease(true);
+        for (Animator.AnimatorListener animatorListener : endingAnimators) {
+            animatorListener.onAnimationEnd(null);
+        }
+        return true;
     }
 
     /**
@@ -456,6 +519,12 @@ public class RectFSpringAnim extends SurfaceReleaseCheck {
         void onUpdate(RectF currentRect, float progress);
 
         default void onCancel() { }
+
+        /**
+         * Called if the animation goes on after {@link #detach}, for a listener that was kept.
+         * @param targetRect The rect that the other listeners were given as the last one.
+         */
+        default void onDetach(RectF targetRect) { }
     }
 
     private abstract static class SpringConfig {

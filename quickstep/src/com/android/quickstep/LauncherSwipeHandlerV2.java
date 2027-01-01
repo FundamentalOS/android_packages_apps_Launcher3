@@ -57,6 +57,7 @@ import com.android.quickstep.util.FloatingIconSurface;
 import com.android.quickstep.util.LaunchHandoff;
 import com.android.quickstep.util.RectFSpringAnim;
 import com.android.quickstep.util.ScalingWorkspaceRevealAnim;
+import com.android.quickstep.util.SettlingHomeIcon;
 import com.android.quickstep.util.SurfaceRectAnimation;
 import com.android.quickstep.util.TaskViewSimulator;
 import com.android.quickstep.views.FloatingWidgetView;
@@ -173,6 +174,7 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
         // We want the window alpha to be 0 once this threshold is met, so that the
         // FloatingIconView can be seen morphing into the icon shape.
         float windowAlphaThreshold = 1f - SHAPE_PROGRESS_DURATION;
+        final QuickstepLauncher launcher = mContainer;
 
         return new FloatingViewHomeAnimationFactory(floatingIconView) {
             @Nullable
@@ -207,6 +209,17 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
                 floatingIconView.setOnTargetChangeListener(
                         mSiblingAnimation::onTargetPositionChanged);
                 floatingIconView.setFastFinishRunnable(mSiblingAnimation::end);
+            }
+
+            @Override
+            protected boolean keepOnDetach(RectFSpringAnim anim) {
+                anim.keepOnDetach(floatingIconView);
+                return true;
+            }
+
+            @Override
+            protected void onDetached(RectFSpringAnim anim) {
+                SettlingHomeIcon.start(launcher, floatingIconView, workspaceView, anim);
             }
 
             @Override

@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2008 The Android Open Source Project
+ * Copyright (C) 2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -294,6 +295,9 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     boolean mChildrenLayersEnabled = true;
 
     private boolean mStripScreensOnPageStopMoving = false;
+
+    @Nullable
+    private Runnable mOnPageBeginTransitionCallback;
     public boolean mHasOnLayoutBeenCalled = false;
 
     private boolean mWorkspaceFadeInAdjacentScreens;
@@ -1417,7 +1421,20 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         }
     }
 
+    /**
+     * Sets a callback that is called, once, when the page starts to move, or null to remove it.
+     */
+    public void setOnPageBeginTransitionCallback(@Nullable Runnable callback) {
+        mOnPageBeginTransitionCallback = callback;
+    }
+
     protected void onPageBeginTransition() {
+        if (mOnPageBeginTransitionCallback != null) {
+            final Runnable callback = mOnPageBeginTransitionCallback;
+            mOnPageBeginTransitionCallback = null;
+            callback.run();
+        }
+
         // Widget resize frame doesn't receive events to close when talkback is enabled. For that
         // case, close it here.
         // Open folders are already animated closed on first touch outside. If page is swiped after,

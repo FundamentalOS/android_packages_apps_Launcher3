@@ -376,6 +376,8 @@ public abstract class AbsSwipeUpHandler<
     private RunningWindowAnim[] mRunningWindowAnim;
     // Possible second animation running at the same time as mRunningWindowAnim
     private ThreadedAnimator mParallelRunningAnim;
+    // Whether the running animation to home goes on for the icon when the handler is invalidated.
+    private boolean mDetachRunningWindowAnim;
     private boolean mIsMotionPaused;
     private boolean mHasMotionEverBeenPaused;
 
@@ -1420,6 +1422,30 @@ public abstract class AbsSwipeUpHandler<
                 }
             }
         }
+    }
+
+    /**
+     * Ends what the animation to home does with the window and with this handler, as
+     * {@link #endRunningWindowAnim} does, but lets the rest of it go on, if it can. The icon that
+     * the window goes to is left to move into its slot, see {@link RectFSpringAnim#detach}.
+     *
+     * @return false, and nothing is done to the animation, if it can not be done.
+     */
+    private boolean detachRunningWindowAnim() {
+        if (mRunningWindowAnim == null || mRunningWindowAnim.length != 1
+                || mRunningWindowAnim[0] == null) {
+            return false;
+        }
+        if (!mRunningWindowAnim[0].detach()) {
+            return false;
+        }
+        if (mParallelRunningAnim != null) {
+            // As in endRunningWindowAnim.
+            mParallelRunningAnim.end();
+        }
+        // It is not for this handler to end it anymore.
+        mRunningWindowAnim = null;
+        return true;
     }
 
     /**
@@ -2590,6 +2616,10 @@ public abstract class AbsSwipeUpHandler<
             // Continued quick switch.
             cancelCurrentAnimation();
         } else {
+            // A touch that comes while the icon of an animation to home is still settling does
+            // not need the icon to jump to its slot, only the window and the gesture end.
+            mDetachRunningWindowAnim = mContainer != null
+                    && mGestureState.getEndTarget() == HOME;
             mStateCallback.setStateOnUiThread(STATE_FINISH_WITH_NO_END);
             reset();
         }
@@ -2683,7 +2713,9 @@ public abstract class AbsSwipeUpHandler<
             mTaskAnimationManager.setLiveTileCleanUpHandler(null);
         }
         mInputConsumerProxy.unregisterOnTouchDownCallback();
-        endRunningWindowAnim(false /* cancel */);
+        if (!mDetachRunningWindowAnim || !detachRunningWindowAnim()) {
+            endRunningWindowAnim(false /* cancel */);
+        }
 
         if (mGestureEndCallback != null) {
             mGestureEndCallback.run();
