@@ -147,6 +147,7 @@ import com.android.launcher3.remoteanimations.SpringAnimRunner;
 import com.android.launcher3.remoteanimations.StartingWindowListener;
 import com.android.launcher3.remotetransitions.IRemoteTransitionEx;
 import com.android.launcher3.shortcuts.DeepShortcutView;
+import com.android.launcher3.statehandlers.LauncherDepthController;
 import com.android.launcher3.taskbar.TaskbarInteractor;
 import com.android.launcher3.touch.PagedOrientationHandler;
 import com.android.launcher3.uioverrides.QuickstepLauncher;
@@ -221,6 +222,8 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
 
     private static final long APP_LAUNCH_ALPHA_DURATION = 50;
     private static final long APP_LAUNCH_ALPHA_START_DELAY = 25;
+    /** The time in which a launch takes over from what it interrupts, see LaunchBackdrop. */
+    private static final long CARRY_OVER_DURATION_MS = 120;
 
     public static final int ANIMATION_NAV_FADE_IN_DURATION = 266;
     public static final int ANIMATION_NAV_FADE_OUT_DURATION = 133;
@@ -690,6 +693,20 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
         final View hotseat = mLauncher.getHotseat();
         final float workspaceScale = workspace.getScaleX();
         final float hotseatScale = hotseat.getScaleX();
+        final LauncherDepthController depthController = mLauncher.getDepthController();
+        final float depthBefore = depthController.stateDepth.getValue();
+        // The depth of the state is what the home screen is at rest with. If it is not that, an
+        // animation of the home screen plays, and what it shows goes in one step when it is
+        // cancelled below. The zoom and the blur of the wallpaper are blended from there to what
+        // the launch sets, for the time in which the blur layer of that animation fades out.
+        final boolean carryDepth = launcherClosing && Math.abs(depthBefore
+                - mLauncher.getStateManager().getState().getDepth(mLauncher)) > 0.001f;
+        if (carryDepth) {
+            depthController.blendDepthChange(CARRY_OVER_DURATION_MS, false /* keepStateDepth */);
+        }
+        if (launcherClosing) {
+            ScalingWorkspaceRevealAnim.fadeOutBlurWhenCancelled();
+        }
         mLauncher.getStateManager().setCurrentAnimation(anim);
         if (launcherClosing) {
             // If an animation of the home screen was still playing, such as the one that reveals

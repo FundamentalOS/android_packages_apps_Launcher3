@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2024 The Android Open Source Project
- * Copyright (C) 2026 FundamentalOS
+ * Copyright (C) 2026-2027 FundamentalOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -97,10 +97,26 @@ class ScalingWorkspaceRevealAnim(
             )
 
         val BLUR_INTERPOLATOR = Interpolators.clampToProgress(EMPHASIZED, 0f, 0.666f)
+
+        private const val BLUR_HANDOFF_FADE_MS = 120L
+
+        private var playing: ScalingWorkspaceRevealAnim? = null
+
+        /**
+         * To be called right before a launch cancels the reveal that plays, if any. The blur layer
+         * of the reveal then stays and fades out, while the launch starts its own blur, instead
+         * of going away in one frame.
+         */
+        @JvmStatic
+        fun fadeOutBlurWhenCancelled() {
+            playing?.fadeOutBlurOnEnd = true
+        }
     }
 
     private val animation = PendingAnimation(SCALE_DURATION_MS)
     private var blurLayer: SurfaceControl? = null
+    private var blurRadius = 0f
+    private var fadeOutBlurOnEnd = false
     private var surfaceTransactionApplier: SurfaceTransactionApplier =
         SurfaceTransactionApplier(launcher.dragLayer)
 
@@ -304,7 +320,14 @@ class ScalingWorkspaceRevealAnim(
                     // Reset the cached animations.
                     Animations.setOngoingAnimation(workspace, animation = null)
                     Animations.setOngoingAnimation(hotseat, animation = null)
-                    removeBlurLayer()
+                    if (playing === this@ScalingWorkspaceRevealAnim) {
+                        playing = null
+                    }
+                    if (fadeOutBlurOnEnd) {
+                        fadeOutBlurLayer()
+                    } else {
+                        removeBlurLayer()
+                    }
                     depthController?.pauseBlursOnWindows(false)
                 }
             )
@@ -312,6 +335,7 @@ class ScalingWorkspaceRevealAnim(
     }
 
     fun getAnimators(): AnimatorSet {
+        playing = this
         return animation.buildAnim()
     }
 
@@ -363,7 +387,23 @@ class ScalingWorkspaceRevealAnim(
         blurLayer = null
     }
 
+    /** Takes the blur from where the reveal left it to 0, and removes the layer then. */
+    private fun fadeOutBlurLayer() {
+        val from = blurRadius
+        if (from <= 0f || blurLayer?.isValid != true) {
+            removeBlurLayer()
+            return
+        }
+        val fade = ValueAnimator.ofFloat(1f, 0f)
+        fade.duration = BLUR_HANDOFF_FADE_MS
+        fade.interpolator = LINEAR
+        fade.addUpdateListener { applyBlur(from * fade.animatedValue as Float) }
+        fade.addListener(AnimatorListeners.forEndCallback(Runnable { removeBlurLayer() }))
+        fade.start()
+    }
+
     private fun applyBlur(blurRadius: Float) {
+        this.blurRadius = blurRadius
         blurLayer?.let {
             if (it.isValid) {
                 // Schedule the blur update.
